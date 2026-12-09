@@ -540,7 +540,9 @@ func TestReconcileInstallsBlockRulesBeforeTunnelComesUp(t *testing.T) {
 	if err := backend.Reconcile(ReconcileInput{Config: cfg, ConfigValid: true}); err == nil {
 		t.Fatalf("Reconcile() error = nil, want LAN interface failure")
 	}
-	if commandIndex(runner.calls, "ip tunnel del sit-6in4") > commandIndex(runner.calls, "ip6tables -w 5 -t filter -D INPUT -j IPV6TUNNEL_INPUT6") {
+	tunnelDel := commandIndex(runner.calls, "ip tunnel del sit-6in4")
+	blockDel := commandIndex(runner.calls, "ip6tables -w 5 -t filter -D INPUT -j IPV6TUNNEL_INPUT6")
+	if tunnelDel < 0 || blockDel < 0 || tunnelDel > blockDel {
 		t.Fatalf("teardown removed block rules before deleting the old tunnel, calls = %v", runner.calls)
 	}
 	tunnelUp := commandIndex(runner.calls, "ip tunnel add sit-6in4 mode sit remote 216.66.80.90 local 78.36.199.233 ttl 255")
