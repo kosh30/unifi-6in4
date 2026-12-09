@@ -495,7 +495,8 @@ function toast(msg, ok) {
   el.textContent = msg;
   el.className = 'toast ' + (ok ? 'toast-ok' : 'toast-err');
   el.style.display = 'block';
-  setTimeout(() => el.style.display = 'none', 3000);
+  // Errors stay longer: they often carry a long validation reason to read.
+  setTimeout(() => el.style.display = 'none', ok ? 3000 : 10000);
 }
 
 async function refreshStatus() {
@@ -1002,15 +1003,19 @@ async function saveDocument(successMessage, shouldReloadConfig = true) {
       if (shouldReloadConfig) await loadConfig();
     }, 1200);
   } catch (e) {
+    // Keep the form as typed so the user can fix the field instead of re-entering everything.
     toast('Error: ' + e.message, false);
-    if (shouldReloadConfig) await loadConfig();
     throw e;
   }
 }
 
 async function saveConfig(e) {
   e.preventDefault();
-  await saveDocument('Config saved & reconciled');
+  try {
+    await saveDocument('Config saved & reconciled');
+  } catch (err) {
+    // Already shown as a toast; catching keeps it out of the console as an uncaught rejection.
+  }
 }
 
 function parseOptionalNumber(value) {

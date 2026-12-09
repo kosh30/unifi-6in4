@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -552,5 +553,21 @@ func TestHandleUpdateConfigRejectsOversizedBody(t *testing.T) {
 	}
 	if controller.updatedDocument != nil {
 		t.Fatal("oversized body changed the config")
+	}
+}
+
+func TestHandleUpdateConfigReportsValidationErrorAsSuch(t *testing.T) {
+	controller := &mockController{document: config.DefaultDocument()}
+	handler := api.NewHandler(controller)
+	body := []byte(`{"tunnel_enabled": false, "active_profile_id": "default", "profiles": [{"id": "default", "name": "Default",
+		"config": {"lan": {"enabled": true, "mode": "slaac", "networks": [{"interface": "br0", "prefix": "2001:db8:0:1:1::/64"}]}}}]}`)
+	req := httptest.NewRequest(http.MethodPut, "/api/config", bytes.NewReader(body))
+	w := httptest.NewRecorder()
+	handler.HandleUpdateConfig(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d", w.Code, http.StatusBadRequest)
+	}
+	if got := w.Body.String(); strings.Contains(got, "invalid JSON") || !strings.Contains(got, "has host bits set") {
+		t.Fatalf("body = %q, want the validation reason without an 'invalid JSON' label", got)
 	}
 }

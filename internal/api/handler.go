@@ -121,6 +121,11 @@ func (h *Handler) HandleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	document, err := config.ParseUpdateDocument(body, h.controller.GetConfigDocument())
+	var validationErr *config.ValidationError
+	if errors.As(err, &validationErr) {
+		http.Error(w, validationErr.Error(), http.StatusBadRequest)
+		return
+	}
 	if err != nil {
 		http.Error(w, "invalid JSON: "+err.Error(), http.StatusBadRequest)
 		return
