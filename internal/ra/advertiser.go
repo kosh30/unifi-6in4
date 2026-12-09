@@ -6,6 +6,7 @@ import (
 	"log"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 
@@ -51,6 +52,25 @@ func BuildRA(iface *net.Interface, prefix netip.Prefix, dnsServers []netip.Addr,
 		})
 	}
 	return ra
+}
+
+// BuildWithdrawRA creates the final RA for a prefix the router stops advertising:
+// the prefix and DNS servers are deprecated at once (RFC 4861 6.2.5, RFC 8106), and
+// unless keepRouter is set the router also stops being a default router.
+func BuildWithdrawRA(iface *net.Interface, prefix netip.Prefix, dnsServers []netip.Addr, tunnelMTU int, keepRouter bool) *ndp.RouterAdvertisement {
+	msg := BuildRA(iface, prefix, dnsServers, tunnelMTU)
+	if !keepRouter {
+		msg.RouterLifetime = 0
+	}
+	for _, option := range msg.Options {
+		switch option := option.(type) {
+		case *ndp.PrefixInformation:
+			option.PreferredLifetime = 0
+		case *ndp.RecursiveDNSServer:
+			option.Lifetime = 0
+		}
+	}
+	return msg
 }
 
 // NetworkEntry describes a network interface and its IPv6 prefix.
@@ -173,11 +193,36 @@ func (a *Advertiser) listenLoop(ctx context.Context, ce connEntry) {
 	}
 }
 
-// Stop cancels all advertisement goroutines and closes all NDP connections.
-func (a *Advertiser) Stop() {
+// Stop ends advertising. Every network not in keep gets one withdraw RA first, so
+// clients drop it now instead of after the 30-minute lifetimes. A nil keep
+// withdraws all networks.
+func (a *Advertiser) Stop(keep []NetworkEntry) {
 	a.cancel()
-	closeConns(a.conns)
+	for _, ce := range a.conns {
+		// Unblock listenLoop without closing the socket, which the withdraw RA still needs.
+		_ = ce.conn.SetReadDeadline(time.Now())
+	}
 	a.wg.Wait()
+	allNodes := netip.MustParseAddr("ff02::1")
+	for _, ce := range a.conns {
+		withdraw, keepRouter := withdrawDecision(NetworkEntry{Interface: ce.iface.Name, Prefix: ce.prefix}, keep)
+		if !withdraw {
+			continue
+		}
+		if err := ce.conn.WriteTo(BuildWithdrawRA(ce.iface, ce.prefix, a.dns, a.tunnelMTU, keepRouter), nil, allNodes); err != nil {
+			log.Printf("ra: withdraw on %s: %v", ce.iface.Name, err)
+		}
+	}
+	closeConns(a.conns)
+}
+
+// withdrawDecision reports whether entry must be withdrawn when advertising
+// switches to keep, and whether the router stays a default router on its interface.
+func withdrawDecision(entry NetworkEntry, keep []NetworkEntry) (withdraw, keepRouter bool) {
+	if slices.Contains(keep, entry) {
+		return false, true
+	}
+	return true, slices.ContainsFunc(keep, func(kept NetworkEntry) bool { return kept.Interface == entry.Interface })
 }
 
 func closeConns(conns []connEntry) {

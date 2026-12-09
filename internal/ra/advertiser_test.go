@@ -61,5 +61,42 @@ func TestAdvertiserNewAndStop(t *testing.T) {
 	if err != nil {
 		t.Skipf("NewAdvertiser() error (expected on non-Linux): %v", err)
 	}
-	adv.Stop()
+	adv.Stop(nil)
+}
+
+func TestBuildWithdrawRA(t *testing.T) {
+	prefix := netip.MustParsePrefix("2001:db8:1::/64")
+	dns := []netip.Addr{netip.MustParseAddr("2001:db8:1::1")}
+	iface := &net.Interface{Name: "br0", MTU: 1500}
+	for _, keepRouter := range []bool{false, true} {
+		msg := ra.BuildWithdrawRA(iface, prefix, dns, 1472, keepRouter)
+		wantRouterLifetime := time.Duration(0)
+		if keepRouter {
+			wantRouterLifetime = 30 * time.Minute
+		}
+		if msg.RouterLifetime != wantRouterLifetime {
+			t.Fatalf("keepRouter=%v: RouterLifetime = %s, want %s", keepRouter, msg.RouterLifetime, wantRouterLifetime)
+		}
+		var sawPrefix, sawDNS bool
+		for _, option := range msg.Options {
+			switch option := option.(type) {
+			case *ndp.PrefixInformation:
+				sawPrefix = true
+				if option.PreferredLifetime != 0 {
+					t.Fatalf("PreferredLifetime = %s, want 0", option.PreferredLifetime)
+				}
+			case *ndp.RecursiveDNSServer:
+				sawDNS = true
+				if option.Lifetime != 0 {
+					t.Fatalf("RDNSS Lifetime = %s, want 0", option.Lifetime)
+				}
+			}
+		}
+		if !sawPrefix || !sawDNS {
+			t.Fatalf("withdraw RA misses prefix (%v) or RDNSS (%v) option", sawPrefix, sawDNS)
+		}
+		if _, err := ndp.MarshalMessage(msg); err != nil {
+			t.Fatalf("MarshalMessage() error = %v", err)
+		}
+	}
 }
