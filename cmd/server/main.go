@@ -59,7 +59,7 @@ func runServe(args []string) {
 	}
 	defer service.Stop()
 	handler := api.NewHandler(service)
-	server := api.NewServer(handler, service.CurrentToken, webui.FileSystem())
+	publicHandler := api.NewServer(handler, service.CurrentToken, webui.FileSystem())
 	controlSocketPath := filepath.Join(filepath.Dir(*configPath), "daemon.sock")
 	controlHandler := api.NewControlServer(handler)
 	controlListener, err := listenUnixSocket(controlSocketPath)
@@ -78,8 +78,15 @@ func runServe(args []string) {
 	}()
 	addr := fmt.Sprintf("0.0.0.0:%d", service.GetConfig().Server.Port)
 	slog.Info("HTTP server listening", "addr", addr, "control_socket", controlSocketPath)
-	// ReadHeaderTimeout drops clients that open connections and never finish the request headers.
-	publicServer := &http.Server{Addr: addr, Handler: server, ReadHeaderTimeout: 10 * time.Second}
+	// Timeouts drop LAN clients that trickle headers or body or park idle connections. No WriteTimeout:
+	// a config update waits for the reconcile, which can take longer.
+	publicServer := &http.Server{
+		Addr:              addr,
+		Handler:           publicHandler,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+	}
 	if err := publicServer.ListenAndServe(); err != nil {
 		slog.Error("HTTP server stopped", "error", err)
 		os.Exit(1)

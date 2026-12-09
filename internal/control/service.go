@@ -100,7 +100,10 @@ func (s *Service) Stop() {
 		close(s.stopCh)
 	})
 	s.mu.Lock()
-	s.stopAdvertiserLocked(nil)
+	if s.advertiser != nil {
+		s.advertiser.Stop(nil)
+		s.advertiser = nil
+	}
 	s.mu.Unlock()
 	s.wg.Wait()
 }
@@ -384,7 +387,7 @@ func (s *Service) reconcileLocked(force bool) error {
 		Applied:     previousApplied,
 	})
 	// The old sender stops only once the new one runs: if nothing advertises the networks
-	// any more, all are withdrawn so clients drop IPv6 now instead of after 30 minutes.
+	// any more, all are withdrawn so clients drop IPv6 now instead of when the RA lifetimes run out.
 	previousAdvertiser := s.advertiser
 	s.advertiser = nil
 	if backendErr == nil && advertiserErr == nil && len(advertised) > 0 {
@@ -616,14 +619,6 @@ func deriveRouterDNSServers(networks []config.NetworkConfig) ([]netip.Addr, erro
 		dnsServers = append(dnsServers, routerAddress)
 	}
 	return dnsServers, nil
-}
-
-func (s *Service) stopAdvertiserLocked(keep []ra.NetworkEntry) {
-	if s.advertiser == nil {
-		return
-	}
-	s.advertiser.Stop(keep)
-	s.advertiser = nil
 }
 
 func (s *Service) removeDegradedReasonLocked(reason string) {

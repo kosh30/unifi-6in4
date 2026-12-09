@@ -739,29 +739,12 @@ func stubAdvertisers(t *testing.T) *advertiserLog {
 
 func TestServiceRollbackTearsDownAddressesOfFailedUpdate(t *testing.T) {
 	stubAdvertisers(t)
-	dir := t.TempDir()
-	configPath := dir + "/config.json"
-	statePath := dir + "/state.json"
-	cfg := config.Defaults()
-	cfg.Tunnel.Enabled = true
-	cfg.Tunnel.RemoteEndpoint = "216.66.88.98"
-	cfg.Tunnel.LocalIPv6 = "2001:470::2/64"
-	cfg.LAN.Enabled = true
-	cfg.LAN.Networks = []config.NetworkConfig{{Interface: "br0", Prefix: "2001:470:1f0e:a::/64"}}
-	cfg.Health.Enabled = false
-	if err := config.Save(configPath, cfg); err != nil {
-		t.Fatalf("Save() error: %v", err)
-	}
 	backend := &fakeBackend{
 		observation: Observation{TunnelUp: true},
 		// initial reconcile succeeds, the update fails after adding its address, the rollback succeeds
 		reconcileErrs: []error{nil, errors.New("default route boom"), nil},
 	}
-	service, err := NewService(ServiceParams{ConfigPath: configPath, StatePath: statePath, Backend: backend})
-	if err != nil {
-		t.Fatalf("NewService() error: %v", err)
-	}
-	defer service.Stop()
+	service := newLANService(t, backend)
 	if err := service.reconcile(true); err != nil {
 		t.Fatalf("reconcile() error: %v", err)
 	}
@@ -799,7 +782,8 @@ func TestServiceRollbackTearsDownAddressesOfFailedUpdate(t *testing.T) {
 	}
 }
 
-func newRAService(t *testing.T, backend *fakeBackend) *Service {
+// newLANService builds a service with the tunnel enabled, auto MTU and one LAN network, 2001:470:1f0e:a::/64 on br0.
+func newLANService(t *testing.T, backend *fakeBackend) *Service {
 	t.Helper()
 	dir := t.TempDir()
 	cfg := config.Defaults()
@@ -824,7 +808,7 @@ func newRAService(t *testing.T, backend *fakeBackend) *Service {
 func TestServiceWithdrawsAllNetworksWhenRebuildFails(t *testing.T) {
 	log := stubAdvertisers(t)
 	backend := &fakeBackend{observation: Observation{TunnelUp: true}, reconcileErrs: []error{nil, errors.New("WAN down")}}
-	service := newRAService(t, backend)
+	service := newLANService(t, backend)
 	if err := service.reconcile(true); err != nil {
 		t.Fatalf("first reconcile() error: %v", err)
 	}
@@ -842,7 +826,7 @@ func TestServiceWithdrawsAllNetworksWhenRebuildFails(t *testing.T) {
 func TestServiceKeepsNetworksWhenRebuildSucceeds(t *testing.T) {
 	log := stubAdvertisers(t)
 	backend := &fakeBackend{observation: Observation{TunnelUp: true}, resolvedMTU: 1472}
-	service := newRAService(t, backend)
+	service := newLANService(t, backend)
 	for i := 0; i < 2; i++ {
 		if err := service.reconcile(true); err != nil {
 			t.Fatalf("reconcile() error: %v", err)
@@ -860,15 +844,36 @@ func TestServiceKeepsNetworksWhenRebuildSucceeds(t *testing.T) {
 func TestServiceWithdrawsAllNetworksWhenNewSenderFails(t *testing.T) {
 	log := stubAdvertisers(t)
 	backend := &fakeBackend{observation: Observation{TunnelUp: true}}
-	service := newRAService(t, backend)
+	service := newLANService(t, backend)
 	if err := service.reconcile(true); err != nil {
 		t.Fatalf("first reconcile() error: %v", err)
 	}
-	newAdvertiser = func(ra.AdvertiserConfig) (advertiser, error) { return nil, errors.New("no socket") }
+	newAdvertiser = func(ra.AdvertiserConfig) (advertiser, error) { return nil, errors.New("no socket") } // restored by stubAdvertisers
 	if err := service.reconcile(true); err == nil {
 		t.Fatal("second reconcile() error = nil, want advertiser error")
 	}
 	if len(log.stopped) != 1 || log.stopped[0] != nil {
 		t.Fatalf("Stop keep lists = %v, want one Stop(nil): nothing advertises the networks any more", log.stopped)
+	}
+}
+
+func TestServiceWithdrawsOnlyDroppedNetworksOnPrefixChange(t *testing.T) {
+	log := stubAdvertisers(t)
+	backend := &fakeBackend{observation: Observation{TunnelUp: true}}
+	service := newLANService(t, backend)
+	if err := service.reconcile(true); err != nil {
+		t.Fatalf("first reconcile() error: %v", err)
+	}
+	service.mu.Lock()
+	service.config.LAN.Networks = append(service.config.LAN.Networks, config.NetworkConfig{Interface: "br1", Prefix: "2001:470:1f0e:b::/64"})
+	service.config.LAN.Networks = service.config.LAN.Networks[1:]
+	service.mu.Unlock()
+	if err := service.reconcile(true); err != nil {
+		t.Fatalf("second reconcile() error: %v", err)
+	}
+	// ra.Advertiser.Stop withdraws every network not in keep, so a keep without the old prefix drops it.
+	want := []ra.NetworkEntry{{Interface: "br1", Prefix: netip.MustParsePrefix("2001:470:1f0e:b::/64")}}
+	if len(log.stopped) != 1 || !slices.Equal(log.stopped[0], want) {
+		t.Fatalf("Stop keep lists = %v, want one Stop(%v)", log.stopped, want)
 	}
 }
