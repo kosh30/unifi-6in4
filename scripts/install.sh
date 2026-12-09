@@ -64,7 +64,8 @@ chmod +x "${INSTALL_DIR}/tunnel.sh"
 
 if [ ! -f "${INSTALL_DIR}/config.json" ]; then
     log_message "generating default config.json"
-    cat > "${INSTALL_DIR}/config.json" << 'CFGEOF'
+    AUTH_TOKEN="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+    cat > "${INSTALL_DIR}/config.json" << CFGEOF
 {
   "tunnel": {
     "enabled": false,
@@ -90,10 +91,12 @@ if [ ! -f "${INSTALL_DIR}/config.json" ]; then
   "server": {
     "port": 9086,
     "wan_interface": "ppp0",
-    "auth_token": ""
+    "auth_token": "${AUTH_TOKEN}"
   }
 }
 CFGEOF
+    log_message "API/UI auth token: ${AUTH_TOKEN}"
+    log_message "it is stored as server.auth_token in ${INSTALL_DIR}/config.json"
 fi
 
 if grep -q "${MARKER_START}" "${RC_LOCAL}" 2>/dev/null; then

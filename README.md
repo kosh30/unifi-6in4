@@ -137,7 +137,7 @@ make install ROUTER_HOST=192.168.1.1 ROUTER_USER=root
 What it does:
 
 - copies the daemon and scripts to `/data/ipv6-tunnel`;
-- creates a default `config.json` if it does not exist;
+- creates a default `config.json` with a random `server.auth_token` if it does not exist;
 - adds a boot entry to `/etc/rc.local`;
 - starts the daemon.
 
@@ -152,6 +152,8 @@ After install, open:
 ```text
 http://<router-ip>:9086/
 ```
+
+The UI asks for the auth token on first use. A first install prints it once (`[install] API/UI auth token: ...`); later you find it as `server.auth_token` in `/data/ipv6-tunnel/config.json`. An existing `config.json` and its token are never changed.
 
 ## Update an Existing Install
 

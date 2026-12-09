@@ -137,7 +137,7 @@ make install ROUTER_HOST=192.168.1.1 ROUTER_USER=root
 Что делает `install`:
 
 - копирует daemon и скрипты в `/data/ipv6-tunnel`;
-- создаёт дефолтный `config.json`, если его ещё нет;
+- создаёт дефолтный `config.json` со случайным `server.auth_token`, если его ещё нет;
 - добавляет boot entry в `/etc/rc.local`;
 - запускает daemon.
 
@@ -152,6 +152,8 @@ make install ROUTER_HOST=192.168.1.1 ROUTER_USER=root
 ```text
 http://<router-ip>:9086/
 ```
+
+При первом обращении UI спросит auth token. Первичная установка печатает его один раз (`[install] API/UI auth token: ...`); позже его можно найти в `server.auth_token` в `/data/ipv6-tunnel/config.json`. Существующий `config.json` и его токен никогда не меняются.
 
 ## Обновление уже установленной системы
 
