@@ -144,8 +144,14 @@ func (s *Service) Health() (*tunnel.Status, error) {
 	return s.runHealthCheck(false)
 }
 
-// UpdateConfigDocument saves a new desired config document and reconciles it immediately.
+// UpdateConfigDocument saves a new desired config document. It reconciles only when the
+// effective active config changed, so a rename or an inactive draft edit leaves the tunnel alone.
 func (s *Service) UpdateConfigDocument(document *config.Document) error {
+	return s.updateConfigDocument(document, false)
+}
+
+// updateConfigDocument saves document; alwaysReconcile also rebuilds when the active config is unchanged.
+func (s *Service) updateConfigDocument(document *config.Document, alwaysReconcile bool) error {
 	if document == nil {
 		return fmt.Errorf("config document is required")
 	}
@@ -165,7 +171,7 @@ func (s *Service) UpdateConfigDocument(document *config.Document) error {
 	s.document = updatedDocument
 	s.config = updatedConfig
 	// Both sides go through Clone, which turns empty slices into nil, so only real changes differ.
-	if reflect.DeepEqual(updatedConfig.Clone(), currentConfig) {
+	if !alwaysReconcile && reflect.DeepEqual(updatedConfig.Clone(), currentConfig) {
 		// Nothing the dataplane uses changed (a rename, an inactive draft): save without touching the tunnel.
 		if err := config.SaveDocument(s.configPath, updatedDocument); err != nil {
 			s.document = currentDocument
@@ -173,7 +179,11 @@ func (s *Service) UpdateConfigDocument(document *config.Document) error {
 			return err
 		}
 		s.applyDocumentStatusLocked(updatedDocument)
-		return SaveState(s.statePath, s.state)
+		// The config is saved; state is a cache the next reconcile rewrites, so its write failing is no failed save.
+		if err := SaveState(s.statePath, s.state); err != nil {
+			slog.Warn("save state after config save failed", "error", err)
+		}
+		return nil
 	}
 	if err := s.reconcileLocked(false); err != nil {
 		return s.rollbackConfigUpdateLocked(currentDocument, currentConfig, currentState, err)
@@ -184,14 +194,14 @@ func (s *Service) UpdateConfigDocument(document *config.Document) error {
 	return nil
 }
 
-// Up enables the desired tunnel state and reconciles it.
+// Up enables the desired tunnel state and reconciles it, also when it was already enabled.
 func (s *Service) Up() error {
 	return s.mutateDocument(func(document *config.Document) {
 		document.TunnelEnabled = true
 	})
 }
 
-// Down disables the desired tunnel state and reconciles it.
+// Down disables the desired tunnel state and reconciles it, also when it was already disabled.
 func (s *Service) Down() error {
 	return s.mutateDocument(func(document *config.Document) {
 		document.TunnelEnabled = false
@@ -208,7 +218,8 @@ func (s *Service) mutateDocument(mutate func(document *config.Document)) error {
 	nextDocument := s.document.Clone()
 	s.mu.Unlock()
 	mutate(nextDocument)
-	return s.UpdateConfigDocument(nextDocument)
+	// An explicit up/down is a request to act, e.g. to retry a degraded tunnel, not a no-op save.
+	return s.updateConfigDocument(nextDocument, true)
 }
 
 func (s *Service) healthLoop() {

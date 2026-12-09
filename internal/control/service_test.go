@@ -911,18 +911,39 @@ func TestServiceSaveWithoutActiveConfigChangeSkipsReconcile(t *testing.T) {
 }
 
 func TestServiceSaveWithActiveConfigChangeReconciles(t *testing.T) {
-	stubAdvertisers(t)
-	backend := &fakeBackend{observation: Observation{TunnelUp: true}}
-	service := newLANService(t, backend)
-	if err := service.reconcile(true); err != nil {
-		t.Fatalf("reconcile() error: %v", err)
+	changes := map[string]func(*config.Document){
+		"active profile setting": func(d *config.Document) { d.Profiles[0].Config.Health.IntervalSec = 45 },
+		"enabled flag":           func(d *config.Document) { d.TunnelEnabled = false },
+		"server setting":         func(d *config.Document) { d.Server.AuthToken = "new-token" },
 	}
-	next := service.GetConfigDocument().Clone()
-	next.Profiles[0].Config.Health.IntervalSec = 45
-	if err := service.UpdateConfigDocument(next); err != nil {
-		t.Fatalf("UpdateConfigDocument() error: %v", err)
+	for name, change := range changes {
+		stubAdvertisers(t)
+		backend := &fakeBackend{observation: Observation{TunnelUp: true}}
+		service := newLANService(t, backend)
+		if err := service.reconcile(true); err != nil {
+			t.Fatalf("%s: reconcile() error: %v", name, err)
+		}
+		next := service.GetConfigDocument().Clone()
+		change(next)
+		if err := service.UpdateConfigDocument(next); err != nil {
+			t.Fatalf("%s: UpdateConfigDocument() error: %v", name, err)
+		}
+		if len(backend.reconcileCalls) != 2 {
+			t.Fatalf("%s: reconcile calls = %d, want the change to reconcile", name, len(backend.reconcileCalls))
+		}
+	}
+}
+
+func TestServiceUpReconcilesEvenWhenAlreadyEnabled(t *testing.T) {
+	stubAdvertisers(t)
+	backend := &fakeBackend{observation: Observation{TunnelUp: true}, reconcileErrs: []error{errors.New("WAN down")}}
+	service := newLANService(t, backend)
+	_ = service.reconcile(true)
+	// An explicit "up" on a degraded tunnel is a request to try again, not a no-op save.
+	if err := service.Up(); err != nil {
+		t.Fatalf("Up() error: %v", err)
 	}
 	if len(backend.reconcileCalls) != 2 {
-		t.Fatalf("reconcile calls = %d, want the change to reconcile", len(backend.reconcileCalls))
+		t.Fatalf("reconcile calls = %d, want Up to retry the reconcile", len(backend.reconcileCalls))
 	}
 }
