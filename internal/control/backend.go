@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"os/exec"
 	"regexp"
@@ -217,9 +218,9 @@ func (c firewallChain) String() string {
 
 // blockChainsWithoutJump lists the block chains no longer reached from their parent chain,
 // for example after the router reloaded its own firewall.
-func (b *SystemBackend) blockChainsWithoutJump(cfg *config.Config) ([]firewallChain, error) {
+func (b *SystemBackend) blockChainsWithoutJump(cfg *config.Config) []firewallChain {
 	if cfg == nil || !cfg.Tunnel.Enabled {
-		return nil, nil
+		return nil
 	}
 	var missing []firewallChain
 	for _, chain := range firewallChains(cfg.Server.WANInterface) {
@@ -230,14 +231,16 @@ func (b *SystemBackend) blockChainsWithoutJump(cfg *config.Config) ([]firewallCh
 		var exitErr *exec.ExitError
 		switch {
 		case err == nil:
-		// -C exits 1 only when the rule is absent; a lock timeout (4) must not make Repair flush a live chain.
-		case errors.As(err, &exitErr) && exitErr.ExitCode() == 1:
+		// -C exits 1 when the jump is gone and 2 when the chain itself is gone; either way nothing jumps to it.
+		case errors.As(err, &exitErr) && (exitErr.ExitCode() == 1 || exitErr.ExitCode() == 2):
 			missing = append(missing, chain)
 		default:
-			return nil, err
+			// A busy lock (exit 4) proves nothing: skip so Repair never flushes a live chain and the
+			// state is not degraded; a lasting iptables failure still fails the next reconcile.
+			slog.Warn("firewall jump check failed, skipping", "chain", chain.String(), "error", err)
 		}
 	}
-	return missing, nil
+	return missing
 }
 
 func (b *SystemBackend) installChain(chain firewallChain) error {
@@ -302,11 +305,7 @@ func (b *SystemBackend) Repair(input RepairInput) error {
 		return nil
 	}
 	// Nothing jumps to these chains, so flushing and refilling them opens no gap.
-	chains, err := b.blockChainsWithoutJump(input.Config)
-	if err != nil {
-		return err
-	}
-	for _, chain := range chains {
+	for _, chain := range b.blockChainsWithoutJump(input.Config) {
 		if err := b.installChain(chain); err != nil {
 			return err
 		}
@@ -364,11 +363,7 @@ func (b *SystemBackend) Observe(input ObserveInput) (*Observation, error) {
 		return observation, err
 	}
 	observation.MissingIPv6Addresses = missingAddresses
-	chains, err := b.blockChainsWithoutJump(input.Config)
-	if err != nil {
-		return observation, err
-	}
-	for _, chain := range chains {
+	for _, chain := range b.blockChainsWithoutJump(input.Config) {
 		observation.MissingFirewallJumps = append(observation.MissingFirewallJumps, chain.String())
 	}
 	return observation, nil

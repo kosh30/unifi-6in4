@@ -643,7 +643,10 @@ func TestObserveReportsMissingFirewallJump(t *testing.T) {
 			"ip -6 addr show dev sit-6in4": []byte("50: sit-6in4: <UP> mtu 1472\n    inet6 2001:470::2/64 scope global\n"),
 		},
 		errors: map[string]error{
+			// Exit 1: the chain exists but the jump is gone.
 			"ip6tables -w 5 -t filter -C INPUT -j IPV6TUNNEL_INPUT6": exitStatus(t, 1),
+			// Exit 2: the chain itself is gone, as after the router reloads its firewall.
+			"ip6tables -w 5 -t filter -C FORWARD -j IPV6TUNNEL_FORWARD": exitStatus(t, 2),
 		},
 	}
 	backend := NewSystemBackendWithRunner(runner)
@@ -651,7 +654,7 @@ func TestObserveReportsMissingFirewallJump(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Observe() error: %v", err)
 	}
-	want := []string{"ip6tables filter INPUT -j IPV6TUNNEL_INPUT6"}
+	want := []string{"ip6tables filter INPUT -j IPV6TUNNEL_INPUT6", "ip6tables filter FORWARD -j IPV6TUNNEL_FORWARD"}
 	if fmt.Sprint(observation.MissingFirewallJumps) != fmt.Sprint(want) {
 		t.Fatalf("MissingFirewallJumps = %v, want %v", observation.MissingFirewallJumps, want)
 	}
@@ -751,7 +754,7 @@ func exitStatus(t *testing.T, code int) error {
 	return err
 }
 
-func TestFirewallCheckErrorIsNotAMissingJump(t *testing.T) {
+func TestFirewallCheckErrorIsSkipped(t *testing.T) {
 	lockTimeout := map[string]error{
 		// iptables exits 4 when it gave up waiting for the xtables lock.
 		"ip6tables -w 5 -t filter -C INPUT -j IPV6TUNNEL_INPUT6": exitStatus(t, 4),
@@ -763,15 +766,17 @@ func TestFirewallCheckErrorIsNotAMissingJump(t *testing.T) {
 		errors: lockTimeout,
 	}
 	backend := NewSystemBackendWithRunner(runner)
+	// A busy lock is no evidence of drift: not missing, and no observation error that would
+	// degrade the state and trigger a full rebuild on the next tick.
 	observation, err := backend.Observe(ObserveInput{Config: firewallTestConfig(true)})
-	if err == nil {
-		t.Fatal("Observe() error = nil, want the failed firewall check")
+	if err != nil {
+		t.Fatalf("Observe() error: %v", err)
 	}
 	if len(observation.MissingFirewallJumps) != 0 {
 		t.Fatalf("MissingFirewallJumps = %v, want none for a failed check", observation.MissingFirewallJumps)
 	}
-	if err := backend.Repair(RepairInput{Config: firewallTestConfig(true)}); err == nil {
-		t.Fatal("Repair() error = nil, want the failed firewall check")
+	if err := backend.Repair(RepairInput{Config: firewallTestConfig(true)}); err != nil {
+		t.Fatalf("Repair() error: %v", err)
 	}
 	for _, call := range runner.calls {
 		if strings.Contains(call, " -F ") {
