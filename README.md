@@ -335,6 +335,7 @@ Public HTTP routes:
 - `GET /api/config`
 - `PUT /api/config`
 - `GET /api/health`
+- `GET /api/interfaces`
 - `POST /api/tunnel/up`
 - `POST /api/tunnel/down`
 - `POST /api/tunnel/restart`

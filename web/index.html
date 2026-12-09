@@ -357,7 +357,9 @@
       <div class="form-group">
         <label>Networks</label>
         <div id="networks-list" class="networks-list"></div>
+        <datalist id="lan-interfaces"></datalist>
         <button type="button" class="btn-sm btn-add" onclick="addNetwork()">+ Add Network</button>
+        <div class="hint">Prefix: the <b>Routed /64</b> from your broker's tunnel page, not the tunnel's own /64 (Client/Server IPv6).</div>
       </div>
 
       <div class="section-title">Health Check</div>
@@ -629,13 +631,41 @@ function addNetwork(iface, prefix, comment) {
   const row = document.createElement('div');
   row.className = 'network-entry';
   row.innerHTML =
-    '<input placeholder="br0" value="' + esc(iface||'') + '">' +
-    '<input placeholder="2001:470:xxxx:1::/64" value="' + esc(prefix||'') + '">' +
+    '<input list="lan-interfaces" placeholder="br0" value="' + esc(iface||'') + '">' +
+    '<input placeholder="Routed /64, e.g. 2001:470:xxxx:yyyy::/64" value="' + esc(prefix||'') + '">' +
     '<input placeholder="Name" value="' + esc(comment||'') + '">' +
     '<span class="btn-del" onclick="this.parentElement.remove(); refreshAutoDNSField();">x</span>';
   list.appendChild(row);
   row.querySelectorAll('input').forEach(input => input.addEventListener('input', refreshAutoDNSField));
   refreshAutoDNSField();
+}
+
+let lanInterfaces = null;
+
+// loadLANInterfaces fetches the router's LAN bridges once and offers them as interface suggestions.
+async function loadLANInterfaces() {
+  if (lanInterfaces) return lanInterfaces;
+  try {
+    lanInterfaces = await api('GET', '/api/interfaces');
+  } catch (e) {
+    console.error('load interfaces:', e);
+    return [];
+  }
+  document.getElementById('lan-interfaces').innerHTML = lanInterfaces
+    .map(iface => '<option value="' + esc(iface.name) + '">' + esc(iface.ipv4) + '</option>').join('');
+  return lanInterfaces;
+}
+
+// prefillLANNetwork adds a first network on the main LAN bridge when IPv6 on LAN is switched on.
+// The prefix stays empty: the broker assigns the routed /64, it cannot be derived from the tunnel.
+async function prefillLANNetwork() {
+  if (!document.getElementById('cfg-lan-enabled').checked) return;
+  if (document.querySelectorAll('#networks-list .network-entry').length > 0) return;
+  const interfaces = await loadLANInterfaces();
+  const first = interfaces[0] || {name: 'br0', ipv4: ''};
+  addNetwork(first.name, '', first.ipv4 ? 'LAN ' + first.ipv4 : 'LAN');
+  const entries = document.querySelectorAll('#networks-list .network-entry');
+  entries[entries.length - 1].querySelectorAll('input')[1].focus();
 }
 
 function deepClone(value) {
@@ -1030,6 +1060,7 @@ document.getElementById('cfg-dns').addEventListener('input', () => {
   isUsingAutoDNS = false;
 });
 document.getElementById('cfg-broker').addEventListener('change', renderBrokerHint);
+document.getElementById('cfg-lan-enabled').addEventListener('change', prefillLANNetwork);
 document.getElementById('cfg-profile-select').addEventListener('change', event => {
   syncSelectedProfileFromForm();
   selectedProfileId = event.target.value;
@@ -1134,7 +1165,7 @@ document.getElementById('logs-auto-refresh').addEventListener('change', event =>
   setLogsAutoRefresh(event.target.checked && document.getElementById('logs-panel').open);
 });
 
-refreshStatus().then(() => loadConfig());
+refreshStatus().then(() => loadConfig()).then(() => loadLANInterfaces());
 setInterval(refreshStatus, 5000);
 </script>
 </body>

@@ -339,6 +339,7 @@ ssh root@192.168.1.1 '/data/ipv6-tunnel/ipv6-tunnel-server ctl up'
 - `GET /api/config`
 - `PUT /api/config`
 - `GET /api/health`
+- `GET /api/interfaces`
 - `POST /api/tunnel/up`
 - `POST /api/tunnel/down`
 - `POST /api/tunnel/restart`
