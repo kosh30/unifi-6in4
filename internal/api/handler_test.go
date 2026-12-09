@@ -377,13 +377,13 @@ func TestServerAuthMiddleware(t *testing.T) {
 		status:   &tunnel.Status{},
 	}
 	server := api.NewServer(api.NewHandler(controller), func() string { return "secret-token" }, nil)
-	req := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://192.168.1.1/api/status", nil)
 	w := httptest.NewRecorder()
 	server.ServeHTTP(w, req)
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want %d", w.Code, http.StatusUnauthorized)
 	}
-	req = httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	req = httptest.NewRequest(http.MethodGet, "http://192.168.1.1/api/status", nil)
 	req.Header.Set("Authorization", "Bearer secret-token")
 	w = httptest.NewRecorder()
 	server.ServeHTTP(w, req)
@@ -464,7 +464,7 @@ func TestServerServesEmbeddedUI(t *testing.T) {
 		status:   &tunnel.Status{},
 	}
 	server := api.NewServer(api.NewHandler(controller), func() string { return "" }, webui.FileSystem())
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://192.168.1.1/", nil)
 	w := httptest.NewRecorder()
 	server.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
@@ -492,7 +492,7 @@ func TestServerRejectsCrossSiteWrites(t *testing.T) {
 		{"curl", map[string]string{}, http.StatusOK},
 	}
 	for _, tt := range tests {
-		req := httptest.NewRequest(http.MethodPost, "/api/tunnel/down", nil)
+		req := httptest.NewRequest(http.MethodPost, "http://192.168.1.1/api/tunnel/down", nil)
 		for key, value := range tt.headers {
 			req.Header.Set(key, value)
 		}
@@ -503,6 +503,37 @@ func TestServerRejectsCrossSiteWrites(t *testing.T) {
 		}
 		if got := w.Header().Get("Access-Control-Allow-Origin"); got != "" {
 			t.Fatalf("%s: Access-Control-Allow-Origin = %q, want none", tt.name, got)
+		}
+	}
+}
+
+func TestServerRejectsForeignHostName(t *testing.T) {
+	controller := &mockController{
+		document: config.DefaultDocument(),
+		status:   &tunnel.Status{},
+	}
+	server := api.NewServer(api.NewHandler(controller), func() string { return "" }, webui.FileSystem())
+	tests := []struct {
+		host string
+		want int
+	}{
+		{"192.168.1.1", http.StatusOK},
+		{"192.168.1.1:9086", http.StatusOK},
+		{"[2001:db8::1]", http.StatusOK},
+		{"[2001:db8::1]:9086", http.StatusOK},
+		{"router.example", http.StatusForbidden},
+		{"evil.example:9086", http.StatusForbidden},
+		{"localhost:9086", http.StatusForbidden},
+	}
+	for _, tt := range tests {
+		for _, path := range []string{"/api/status", "/"} {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			req.Host = tt.host
+			w := httptest.NewRecorder()
+			server.ServeHTTP(w, req)
+			if w.Code != tt.want {
+				t.Fatalf("Host %q %s: status = %d, want %d", tt.host, path, w.Code, tt.want)
+			}
 		}
 	}
 }

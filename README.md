@@ -345,6 +345,8 @@ Authorization: Bearer <token>
 
 Browsers may only change state (`PUT`, `POST`) from the UI's own origin. A request sent by a page on another site gets `403 Forbidden`. `curl` and other non-browser clients are not affected.
 
+Open the UI and call the API by IP address, for example `http://192.168.1.1:9086/` or `http://[2001:db8::1]:9086/`. Requests whose `Host` header is a name (including `localhost`) get `403 Forbidden`; this blocks DNS-rebinding attacks. The CLI uses the local control socket and is not affected.
+
 ## Important Behavior
 
 ### UI and tunnel are decoupled

@@ -1,6 +1,11 @@
 package api
 
-import "net/http"
+import (
+	"net"
+	"net/http"
+	"net/netip"
+	"strings"
+)
 
 // TokenFunc returns the current auth token. Called on every request so config changes take effect.
 type TokenFunc func() string
@@ -21,6 +26,22 @@ func authMiddleware(getToken TokenFunc, next http.Handler) http.Handler {
 	})
 }
 
+// requireIPHost answers 403 unless Host is an IP literal: a page that points its own domain
+// at the router (DNS rebinding) would otherwise look same-origin and pass the CSRF check.
+func requireIPHost(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if withoutPort, _, err := net.SplitHostPort(host); err == nil {
+			host = withoutPort
+		}
+		if _, err := netip.ParseAddr(strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")); err != nil {
+			http.Error(w, "forbidden: open the UI by IP address", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func NewServer(h *Handler, getToken TokenFunc, webFS http.FileSystem) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/api/", authMiddleware(getToken, newAPIMux(h)))
@@ -29,7 +50,7 @@ func NewServer(h *Handler, getToken TokenFunc, webFS http.FileSystem) http.Handl
 	}
 	// Rejects cross-site writes from browsers (CSRF); curl and the CLI send no
 	// Sec-Fetch-Site or Origin header and pass. The UI is same-origin and needs no CORS.
-	return http.NewCrossOriginProtection().Handler(mux)
+	return requireIPHost(http.NewCrossOriginProtection().Handler(mux))
 }
 
 // NewControlServer builds the local control transport handler without external auth or static files.
