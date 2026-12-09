@@ -53,8 +53,6 @@ func runServe(args []string) {
 		slog.Error("create control service failed", "error", err)
 		os.Exit(1)
 	}
-	// No shutdown cleanup: the process ends by signal or os.Exit, so deferred steps would never run.
-	// A stale control socket is removed on the next start.
 	if err := service.Start(); err != nil {
 		slog.Warn("initial reconcile failed", "error", err)
 	}
@@ -62,6 +60,8 @@ func runServe(args []string) {
 	publicHandler := api.NewServer(handler, service.CurrentToken, webui.FileSystem())
 	controlSocketPath := filepath.Join(filepath.Dir(*configPath), "daemon.sock")
 	controlHandler := api.NewControlServer(handler)
+	// No shutdown cleanup: the process ends by signal or os.Exit, so deferred steps would never run.
+	// listenUnixSocket removes the socket a previous run left behind.
 	controlListener, err := listenUnixSocket(controlSocketPath)
 	if err != nil {
 		slog.Error("listen control socket failed", "error", err)

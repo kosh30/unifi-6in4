@@ -369,7 +369,7 @@ If you change it, restart the daemon.
 
 ### LAN prefixes
 
-Each `lan.networks[].prefix` must be a `/64` network prefix, such as `2001:db8:1:2::/64`. A larger delegated prefix is split into `/64`s, one per network. Router addresses like `2001:db8:1:2::1/64` and other lengths are rejected on save.
+Each `lan.networks[].prefix` must be a `/64` network prefix, such as `2001:db8:1:2::/64`. If you have a larger delegated prefix, split it into `/64`s yourself and configure one per network. Router addresses like `2001:db8:1:2::1/64` and other lengths are rejected on save.
 
 If your broker only gives you one routed `/64`, you should normally advertise it in one LAN segment only.
 

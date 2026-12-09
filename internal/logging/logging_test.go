@@ -126,3 +126,28 @@ func TestLogRotatesWhileRunning(t *testing.T) {
 		t.Fatalf("Tail(1) = %v, %v, want the line written after the rotation", lines, err)
 	}
 }
+
+func TestRotationAfterLogFileWasDeletedKeepsLoggingAndBackup(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, LogFileName)
+	if err := os.WriteFile(path+".1", []byte("old backup\n"), 0644); err != nil {
+		t.Fatalf("WriteFile(backup) error: %v", err)
+	}
+	if err := Init(dir); err != nil {
+		t.Fatalf("Init() error: %v", err)
+	}
+	defer Close()
+	slog.Info("filler", "data", strings.Repeat("x", MaxLogFileBytes))
+	// Someone removes the live log, e.g. to free space; the next rotation has nothing to move.
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("Remove(log) error: %v", err)
+	}
+	slog.Info("after delete")
+	current, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(current), "after delete") {
+		t.Fatalf("log after delete = %q, %v, want logging to continue in a fresh file", current, err)
+	}
+	if backup, _ := os.ReadFile(path + ".1"); string(backup) != "old backup\n" {
+		t.Fatalf("backup = %q, want the old backup untouched", backup)
+	}
+}

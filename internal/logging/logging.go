@@ -5,6 +5,7 @@
 package logging
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -50,22 +51,33 @@ func (r *rotatingFile) Write(p []byte) (int, error) {
 	mu.Lock()
 	defer mu.Unlock()
 	if r.size >= MaxLogFileBytes {
-		// On failure keep writing to the old file: losing log lines is worse than an oversized log.
-		if next, err := r.rotate(); err == nil {
-			_ = r.file.Close()
-			r.file, r.size = next.file, next.size
-		}
+		r.rotate()
 	}
 	n, err := r.file.Write(p)
 	r.size += int64(n)
 	return n, err
 }
 
-func (r *rotatingFile) rotate() (*rotatingFile, error) {
-	if err := moveToBackup(r.path); err != nil {
-		return nil, err
+// rotate moves the file to the single backup (rename replaces an old one) and continues in a
+// fresh file. It never deletes before it has a new file: on failure the current file stays in
+// use, because losing log lines is worse than an oversized log.
+func (r *rotatingFile) rotate() {
+	backup := r.path + ".1"
+	err := os.Rename(r.path, backup)
+	renamed := err == nil
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return
 	}
-	return openRotatingFile(r.path)
+	// ErrNotExist: the live file was deleted from outside, so there is nothing to back up.
+	next, err := openRotatingFile(r.path)
+	if err != nil {
+		if renamed {
+			_ = os.Rename(backup, r.path)
+		}
+		return
+	}
+	_ = r.file.Close()
+	r.file, r.size = next.file, next.size
 }
 
 // Init opens <baseDir>/daemon.log, rotates it if oversized (and again whenever it
@@ -79,12 +91,12 @@ func Init(baseDir string) error {
 		return fmt.Errorf("create log dir: %w", err)
 	}
 	path := filepath.Join(baseDir, LogFileName)
-	if err := rotateIfLarge(path); err != nil {
-		return fmt.Errorf("rotate log: %w", err)
-	}
 	file, err := openRotatingFile(path)
 	if err != nil {
 		return fmt.Errorf("open log file: %w", err)
+	}
+	if file.size >= MaxLogFileBytes {
+		file.rotate()
 	}
 	if currentFile != nil {
 		_ = currentFile.file.Close()
@@ -104,8 +116,8 @@ func Path() string {
 	return currentPath
 }
 
-// Close flushes the underlying log file. Calling it is optional but recommended
-// during shutdown to make sure the last records hit disk.
+// Close closes the log file. The daemon never calls it (it ends by signal); tests do,
+// to reset the package state.
 func Close() error {
 	mu.Lock()
 	defer mu.Unlock()
@@ -129,26 +141,6 @@ func Tail(n int) ([]string, error) {
 		return nil, nil
 	}
 	return tailFile(path, n)
-}
-
-func rotateIfLarge(path string) error {
-	info, err := os.Stat(path)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if info.Size() < MaxLogFileBytes {
-		return nil
-	}
-	return moveToBackup(path)
-}
-
-func moveToBackup(path string) error {
-	backup := path + ".1"
-	_ = os.Remove(backup)
-	return os.Rename(path, backup)
 }
 
 func tailFile(path string, n int) ([]string, error) {
