@@ -126,22 +126,6 @@ func (s *Service) Health() (*tunnel.Status, error) {
 	return s.runHealthCheck(false)
 }
 
-// UpdateConfig saves a new desired config and reconciles it immediately.
-func (s *Service) UpdateConfig(cfg *config.Config) error {
-	if cfg == nil {
-		return fmt.Errorf("config is required")
-	}
-	s.mu.Lock()
-	nextDocument := s.document.Clone()
-	s.mu.Unlock()
-	nextDocument.TunnelEnabled = cfg.Tunnel.Enabled
-	nextDocument.Server = cfg.Server
-	if err := replaceActiveProfileConfig(nextDocument, cfg); err != nil {
-		return err
-	}
-	return s.UpdateConfigDocument(nextDocument)
-}
-
 // UpdateConfigDocument saves a new desired config document and reconciles it immediately.
 func (s *Service) UpdateConfigDocument(document *config.Document) error {
 	if document == nil {
@@ -383,7 +367,6 @@ func (s *Service) reconcileLocked(force bool) error {
 	backendErr := s.backend.Reconcile(ReconcileInput{
 		Config:      cfg,
 		ConfigValid: len(validationReasons) == 0,
-		Force:       force,
 		Applied:     previousApplied,
 	})
 	if backendErr == nil && advertiserErr == nil && len(advertised) > 0 {
@@ -681,28 +664,6 @@ func containsString(values []string, target string) bool {
 		}
 	}
 	return false
-}
-
-func replaceActiveProfileConfig(document *config.Document, cfg *config.Config) error {
-	if document == nil {
-		return fmt.Errorf("config document is required")
-	}
-	if cfg == nil {
-		return fmt.Errorf("config is required")
-	}
-	for index := range document.Profiles {
-		if document.Profiles[index].ID != document.ActiveProfileID {
-			continue
-		}
-		document.Profiles[index].Config = config.ProfileConfig{
-			Tunnel: cfg.Tunnel,
-			LAN:    cfg.LAN,
-			Health: cfg.Health,
-		}
-		document.Profiles[index].Config.Tunnel.Enabled = false
-		return nil
-	}
-	return fmt.Errorf("active profile %q not found", document.ActiveProfileID)
 }
 
 func preserveDocumentStartupFields(nextDocument *config.Document, currentDocument *config.Document) {

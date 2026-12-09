@@ -42,7 +42,6 @@ type Backend interface {
 type ReconcileInput struct {
 	Config      *config.Config
 	ConfigValid bool
-	Force       bool
 	Applied     AppliedState
 }
 

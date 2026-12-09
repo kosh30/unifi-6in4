@@ -13,7 +13,6 @@ import (
 
 const (
 	defaultTTL            int    = 255
-	defaultMTU            int    = 0
 	defaultPort           int    = 9086
 	defaultWANInterface   string = "ppp0"
 	defaultHealthInterval int    = 30
@@ -193,15 +192,6 @@ func LoadDocument(path string) (*Document, error) {
 	return ParseDocument(data)
 }
 
-// Parse reads either a legacy config or a profiles document and returns the active effective configuration.
-func Parse(data []byte) (*Config, error) {
-	document, err := ParseDocument(data)
-	if err != nil {
-		return nil, err
-	}
-	return document.ActiveConfig()
-}
-
 // ParseDocument reads a JSON document into the document model and applies defaults and migration.
 func ParseDocument(data []byte) (*Document, error) {
 	if isProfilesFormat(data) {
@@ -214,36 +204,6 @@ func ParseDocument(data []byte) (*Document, error) {
 	document := DocumentFromConfig(legacyConfig, StorageFormatLegacy)
 	document.refreshProfileValidation()
 	return document, nil
-}
-
-// ParseUpdate reads a JSON document intended for PUT /api/config and preserves startup-only fields when omitted.
-func ParseUpdate(data []byte, current *Config) (*Config, error) {
-	if isProfilesFormat(data) {
-		currentDocument := DocumentFromConfig(current, StorageFormatProfiles)
-		document, err := ParseUpdateDocument(data, currentDocument)
-		if err != nil {
-			return nil, err
-		}
-		return document.ActiveConfig()
-	}
-	cfg, err := parseLegacyConfig(data)
-	if err != nil {
-		return nil, err
-	}
-	if current == nil {
-		return cfg, nil
-	}
-	var raw rawConfig
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return nil, fmt.Errorf("parse config for update migration: %w", err)
-	}
-	if raw.Tunnel.Enabled == nil {
-		cfg.Tunnel.Enabled = current.Tunnel.Enabled
-	}
-	if raw.Server.Port == nil {
-		cfg.Server.Port = current.Server.Port
-	}
-	return cfg, nil
 }
 
 // ParseUpdateDocument reads a document intended for PUT /api/config.
@@ -399,7 +359,6 @@ func Defaults() *Config {
 			Enabled: false,
 			Broker:  defaultBroker,
 			TTL:     defaultTTL,
-			MTU:     defaultMTU,
 		},
 		LAN: LANConfig{
 			Enabled:  false,
@@ -545,9 +504,6 @@ func (c *Config) applyDefaults() {
 	if c.Tunnel.TTL == 0 {
 		c.Tunnel.TTL = defaultTTL
 	}
-	if c.Tunnel.MTU == 0 {
-		c.Tunnel.MTU = defaultMTU
-	}
 	if strings.TrimSpace(c.LAN.Mode) == "" {
 		c.LAN.Mode = defaultLANMode
 	}
@@ -593,9 +549,6 @@ func (c *ProfileConfig) applyDefaults() {
 	c.Tunnel.Broker = normalizeBroker(c.Tunnel.Broker)
 	if c.Tunnel.TTL == 0 {
 		c.Tunnel.TTL = defaultTTL
-	}
-	if c.Tunnel.MTU == 0 {
-		c.Tunnel.MTU = defaultMTU
 	}
 	if strings.TrimSpace(c.LAN.Mode) == "" {
 		c.LAN.Mode = defaultLANMode
