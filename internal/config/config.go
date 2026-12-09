@@ -220,7 +220,7 @@ func Save(path string, cfg *Config) error {
 		return fmt.Errorf("config is required")
 	}
 	clone := cfg.Clone()
-	clone.ApplyDefaults()
+	clone.applyDefaults()
 	if err := clone.Validate(); err != nil {
 		return err
 	}
@@ -297,11 +297,6 @@ func (c ProfileConfig) clone() ProfileConfig {
 	clone.LAN.DNS = append([]string(nil), c.LAN.DNS...)
 	clone.LAN.Networks = append([]NetworkConfig(nil), c.LAN.Networks...)
 	return clone
-}
-
-// ApplyDefaults fills empty fields with default values.
-func (c *Config) ApplyDefaults() {
-	c.applyDefaults()
 }
 
 // Validate validates the config and returns a ValidationError when it is invalid.
@@ -385,7 +380,7 @@ func DocumentFromConfig(cfg *Config, storageFormat string) *Document {
 		return DefaultDocument()
 	}
 	clone := cfg.Clone()
-	clone.ApplyDefaults()
+	clone.applyDefaults()
 	profileConfig := ProfileConfig{
 		Tunnel: clone.Tunnel,
 		LAN:    clone.LAN,
@@ -423,7 +418,7 @@ func (d *Document) ActiveConfig() (*Config, error) {
 		Server: d.Server,
 	}
 	cfg.Tunnel.Enabled = d.TunnelEnabled
-	cfg.ApplyDefaults()
+	cfg.applyDefaults()
 	return cfg, nil
 }
 
@@ -500,30 +495,18 @@ func (d *Document) ValidationReasons() []string {
 }
 
 func (c *Config) applyDefaults() {
-	c.Tunnel.Broker = normalizeBroker(c.Tunnel.Broker)
-	if c.Tunnel.TTL == 0 {
-		c.Tunnel.TTL = defaultTTL
+	profile := ProfileConfig{Tunnel: c.Tunnel, LAN: c.LAN, Health: c.Health}
+	profile.applyDefaults()
+	c.Tunnel, c.LAN, c.Health = profile.Tunnel, profile.LAN, profile.Health
+	c.Server.applyDefaults()
+}
+
+func (s *ServerConfig) applyDefaults() {
+	if s.Port == 0 {
+		s.Port = defaultPort
 	}
-	if strings.TrimSpace(c.LAN.Mode) == "" {
-		c.LAN.Mode = defaultLANMode
-	}
-	if c.LAN.DNS == nil {
-		c.LAN.DNS = []string{}
-	}
-	if c.LAN.Networks == nil {
-		c.LAN.Networks = []NetworkConfig{}
-	}
-	if c.Health.IntervalSec == 0 {
-		c.Health.IntervalSec = defaultHealthInterval
-	}
-	if strings.TrimSpace(c.Health.Target) == "" {
-		c.Health.Target = defaultHealthTarget
-	}
-	if c.Server.Port == 0 {
-		c.Server.Port = defaultPort
-	}
-	if strings.TrimSpace(c.Server.WANInterface) == "" {
-		c.Server.WANInterface = defaultWANInterface
+	if strings.TrimSpace(s.WANInterface) == "" {
+		s.WANInterface = defaultWANInterface
 	}
 }
 
@@ -537,12 +520,7 @@ func (d *Document) applyDefaults() {
 	for index := range d.Profiles {
 		d.Profiles[index].Config.applyDefaults()
 	}
-	if d.Server.Port == 0 {
-		d.Server.Port = defaultPort
-	}
-	if strings.TrimSpace(d.Server.WANInterface) == "" {
-		d.Server.WANInterface = defaultWANInterface
-	}
+	d.Server.applyDefaults()
 }
 
 func (c *ProfileConfig) applyDefaults() {

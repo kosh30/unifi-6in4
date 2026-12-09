@@ -3,6 +3,7 @@ package config_test
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -394,5 +395,44 @@ func TestDefaults(t *testing.T) {
 	}
 	if len(cfg.LAN.DNS) != 0 {
 		t.Errorf("len(DNS) = %d, want 0", len(cfg.LAN.DNS))
+	}
+}
+
+func TestLegacyAndProfilesDocumentsGetSameDefaults(t *testing.T) {
+	// Health booleans are set explicitly: a legacy file starts from Defaults(), a profile from zero values.
+	legacy := []byte(`{
+		"tunnel": {"enabled":false,"broker":"","ttl":0},
+		"lan": {"mode":""},
+		"health": {"enabled":true,"auto_restart":true,"interval_sec":0,"target":""},
+		"server": {"wan_interface":""}
+	}`)
+	profiles := []byte(`{
+		"tunnel_enabled": false,
+		"active_profile_id": "default",
+		"profiles": [{"id":"default","name":"Default","config":{
+			"tunnel": {"broker":"","ttl":0},
+			"lan": {"mode":""},
+			"health": {"enabled":true,"auto_restart":true,"interval_sec":0,"target":""}
+		}}],
+		"server": {"wan_interface":""}
+	}`)
+	effective := func(data []byte) *config.Config {
+		t.Helper()
+		document, err := config.ParseDocument(data)
+		if err != nil {
+			t.Fatalf("ParseDocument() error: %v", err)
+		}
+		cfg, err := document.ActiveConfig()
+		if err != nil {
+			t.Fatalf("ActiveConfig() error: %v", err)
+		}
+		return cfg
+	}
+	legacyConfig, profilesConfig := effective(legacy), effective(profiles)
+	if !reflect.DeepEqual(legacyConfig, profilesConfig) {
+		t.Errorf("legacy = %+v\nprofiles = %+v", legacyConfig, profilesConfig)
+	}
+	if !reflect.DeepEqual(legacyConfig, config.Defaults()) {
+		t.Errorf("legacy = %+v\nwant Defaults() = %+v", legacyConfig, config.Defaults())
 	}
 }
