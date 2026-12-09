@@ -474,3 +474,35 @@ func TestServerServesEmbeddedUI(t *testing.T) {
 		t.Fatalf("body does not contain embedded UI marker")
 	}
 }
+
+func TestServerRejectsCrossSiteWrites(t *testing.T) {
+	controller := &mockController{
+		document: config.DefaultDocument(),
+		status:   &tunnel.Status{},
+	}
+	server := api.NewServer(api.NewHandler(controller), func() string { return "" }, nil)
+	tests := []struct {
+		name    string
+		headers map[string]string
+		want    int
+	}{
+		{"cross-site fetch", map[string]string{"Sec-Fetch-Site": "cross-site"}, http.StatusForbidden},
+		{"foreign origin", map[string]string{"Origin": "https://evil.example"}, http.StatusForbidden},
+		{"same-origin UI", map[string]string{"Sec-Fetch-Site": "same-origin"}, http.StatusOK},
+		{"curl", map[string]string{}, http.StatusOK},
+	}
+	for _, tt := range tests {
+		req := httptest.NewRequest(http.MethodPost, "/api/tunnel/down", nil)
+		for key, value := range tt.headers {
+			req.Header.Set(key, value)
+		}
+		w := httptest.NewRecorder()
+		server.ServeHTTP(w, req)
+		if w.Code != tt.want {
+			t.Fatalf("%s: status = %d, want %d", tt.name, w.Code, tt.want)
+		}
+		if got := w.Header().Get("Access-Control-Allow-Origin"); got != "" {
+			t.Fatalf("%s: Access-Control-Allow-Origin = %q, want none", tt.name, got)
+		}
+	}
+}
