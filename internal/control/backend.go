@@ -2,6 +2,7 @@ package control
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os/exec"
@@ -216,17 +217,27 @@ func (c firewallChain) String() string {
 
 // blockChainsWithoutJump lists the block chains no longer reached from their parent chain,
 // for example after the router reloaded its own firewall.
-func (b *SystemBackend) blockChainsWithoutJump(cfg *config.Config) []firewallChain {
+func (b *SystemBackend) blockChainsWithoutJump(cfg *config.Config) ([]firewallChain, error) {
 	if cfg == nil || !cfg.Tunnel.Enabled {
-		return nil
+		return nil, nil
 	}
 	var missing []firewallChain
 	for _, chain := range firewallChains(cfg.Server.WANInterface) {
-		if chain.blocks && b.xtables(chain.binary, "-t", chain.table, "-C", chain.parent, "-j", chain.name) != nil {
+		if !chain.blocks {
+			continue
+		}
+		err := b.xtables(chain.binary, "-t", chain.table, "-C", chain.parent, "-j", chain.name)
+		var exitErr *exec.ExitError
+		switch {
+		case err == nil:
+		// -C exits 1 only when the rule is absent; a lock timeout (4) must not make Repair flush a live chain.
+		case errors.As(err, &exitErr) && exitErr.ExitCode() == 1:
 			missing = append(missing, chain)
+		default:
+			return nil, err
 		}
 	}
-	return missing
+	return missing, nil
 }
 
 func (b *SystemBackend) installChain(chain firewallChain) error {
@@ -291,7 +302,11 @@ func (b *SystemBackend) Repair(input RepairInput) error {
 		return nil
 	}
 	// Nothing jumps to these chains, so flushing and refilling them opens no gap.
-	for _, chain := range b.blockChainsWithoutJump(input.Config) {
+	chains, err := b.blockChainsWithoutJump(input.Config)
+	if err != nil {
+		return err
+	}
+	for _, chain := range chains {
 		if err := b.installChain(chain); err != nil {
 			return err
 		}
@@ -349,7 +364,11 @@ func (b *SystemBackend) Observe(input ObserveInput) (*Observation, error) {
 		return observation, err
 	}
 	observation.MissingIPv6Addresses = missingAddresses
-	for _, chain := range b.blockChainsWithoutJump(input.Config) {
+	chains, err := b.blockChainsWithoutJump(input.Config)
+	if err != nil {
+		return observation, err
+	}
+	for _, chain := range chains {
 		observation.MissingFirewallJumps = append(observation.MissingFirewallJumps, chain.String())
 	}
 	return observation, nil
@@ -357,7 +376,8 @@ func (b *SystemBackend) Observe(input ObserveInput) (*Observation, error) {
 
 // Probe pings target three times; ping exits 0 if any reply arrived, so one lost packet does not fail the check.
 func (b *SystemBackend) Probe(target string) (ProbeResult, error) {
-	args := []string{"-6", "-n", "-c", "3", "-W", "3"}
+	// -W 1: with no reply ping takes ~2 s of sends plus -W, which must stay under the CLI's 5 s timeout.
+	args := []string{"-6", "-n", "-c", "3", "-W", "1"}
 	sourceAddress, err := b.resolveProbeSourceAddress(target)
 	if err != nil {
 		return ProbeResult{}, err

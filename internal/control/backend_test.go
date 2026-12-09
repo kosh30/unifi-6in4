@@ -3,6 +3,7 @@ package control
 import (
 	"fmt"
 	"net/netip"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -232,7 +233,7 @@ func TestProbeUsesRouteSelectedGlobalSource(t *testing.T) {
 	runner := &fakeCommandRunner{
 		outputs: map[string][]byte{
 			"ip -6 route get 2001:4860:4860::8888":                               []byte("2001:4860:4860::8888 from :: dev sit-6in4 src 2a0b:4140:3d89:100::1 metric 1024 pref medium\n"),
-			"ping -6 -n -c 3 -W 3 -I 2a0b:4140:3d89:100::1 2001:4860:4860::8888": []byte("64 bytes from 2001:4860:4860::8888: icmp_seq=1 ttl=118 time=72.5 ms\n"),
+			"ping -6 -n -c 3 -W 1 -I 2a0b:4140:3d89:100::1 2001:4860:4860::8888": []byte("64 bytes from 2001:4860:4860::8888: icmp_seq=1 ttl=118 time=72.5 ms\n"),
 		},
 	}
 	backend := NewSystemBackendWithRunner(runner)
@@ -246,7 +247,7 @@ func TestProbeUsesRouteSelectedGlobalSource(t *testing.T) {
 	if actualResult.PingMs != 72 {
 		t.Fatalf("Probe() PingMs = %d, want 72", actualResult.PingMs)
 	}
-	if !containsCommand(runner.calls, "ping -6 -n -c 3 -W 3 -I 2a0b:4140:3d89:100::1 2001:4860:4860::8888") {
+	if !containsCommand(runner.calls, "ping -6 -n -c 3 -W 1 -I 2a0b:4140:3d89:100::1 2001:4860:4860::8888") {
 		t.Fatalf("expected source-bound ping, calls = %v", runner.calls)
 	}
 }
@@ -255,7 +256,7 @@ func TestProbeFallsBackToPlainPingWithoutGlobalRouteSource(t *testing.T) {
 	runner := &fakeCommandRunner{
 		outputs: map[string][]byte{
 			"ip -6 route get 2001:4860:4860::8888":      []byte("2001:4860:4860::8888 from :: dev sit-6in4 src fd42:4242:4242:1::2 metric 1024 pref medium\n"),
-			"ping -6 -n -c 3 -W 3 2001:4860:4860::8888": []byte("64 bytes from 2001:4860:4860::8888: icmp_seq=1 ttl=118 time=80.1 ms\n"),
+			"ping -6 -n -c 3 -W 1 2001:4860:4860::8888": []byte("64 bytes from 2001:4860:4860::8888: icmp_seq=1 ttl=118 time=80.1 ms\n"),
 		},
 	}
 	backend := NewSystemBackendWithRunner(runner)
@@ -266,7 +267,7 @@ func TestProbeFallsBackToPlainPingWithoutGlobalRouteSource(t *testing.T) {
 	if !actualResult.PingOK {
 		t.Fatal("Probe() PingOK = false, want true")
 	}
-	if !containsCommand(runner.calls, "ping -6 -n -c 3 -W 3 2001:4860:4860::8888") {
+	if !containsCommand(runner.calls, "ping -6 -n -c 3 -W 1 2001:4860:4860::8888") {
 		t.Fatalf("expected plain ping fallback, calls = %v", runner.calls)
 	}
 }
@@ -340,7 +341,7 @@ func TestHasProblematicLinkLocalDetectsOnlyBrokenLinkLocalAddresses(t *testing.T
 	}
 }
 
-func TestRepairAddsMissingWithoutBounce(t *testing.T) {
+func TestRepairAddsMissingAddressesWithoutBounce(t *testing.T) {
 	runner := &fakeCommandRunner{
 		outputs: map[string][]byte{
 			"ip -6 addr show dev sit-6in4": []byte("50: sit-6in4: <UP> mtu 1472\n"),
@@ -371,7 +372,7 @@ func TestRepairAddsMissingWithoutBounce(t *testing.T) {
 	}
 }
 
-func TestRepairSkipsWhenAddressesPresent(t *testing.T) {
+func TestRepairSkipsAddressesWhenPresent(t *testing.T) {
 	runner := &fakeCommandRunner{
 		outputs: map[string][]byte{
 			"ip -6 addr show dev sit-6in4": []byte("50: sit-6in4: <UP> mtu 1472\n    inet6 2001:470::2/64 scope global\n"),
@@ -629,7 +630,7 @@ func containsCommand(calls []string, expected string) bool {
 	return false
 }
 
-func firewallObserveConfig(enabled bool) *config.Config {
+func firewallTestConfig(enabled bool) *config.Config {
 	cfg := config.Defaults()
 	cfg.Tunnel.Enabled = enabled
 	cfg.Tunnel.LocalIPv6 = "2001:470::2/64"
@@ -642,11 +643,11 @@ func TestObserveReportsMissingFirewallJump(t *testing.T) {
 			"ip -6 addr show dev sit-6in4": []byte("50: sit-6in4: <UP> mtu 1472\n    inet6 2001:470::2/64 scope global\n"),
 		},
 		errors: map[string]error{
-			"ip6tables -w 5 -t filter -C INPUT -j IPV6TUNNEL_INPUT6": fmt.Errorf("exit status 1"),
+			"ip6tables -w 5 -t filter -C INPUT -j IPV6TUNNEL_INPUT6": exitStatus(t, 1),
 		},
 	}
 	backend := NewSystemBackendWithRunner(runner)
-	observation, err := backend.Observe(ObserveInput{Config: firewallObserveConfig(true)})
+	observation, err := backend.Observe(ObserveInput{Config: firewallTestConfig(true)})
 	if err != nil {
 		t.Fatalf("Observe() error: %v", err)
 	}
@@ -665,12 +666,12 @@ func TestObserveReportsNoFirewallJumpWhenPresentOrTunnelDisabled(t *testing.T) {
 		}
 		if !enabled {
 			runner.errors = map[string]error{
-				"ip6tables -w 5 -t filter -C INPUT -j IPV6TUNNEL_INPUT6":   fmt.Errorf("exit status 1"),
-				"ip6tables -w 5 -t filter -C FORWARD -j IPV6TUNNEL_FORWARD": fmt.Errorf("exit status 1"),
+				"ip6tables -w 5 -t filter -C INPUT -j IPV6TUNNEL_INPUT6":    exitStatus(t, 1),
+				"ip6tables -w 5 -t filter -C FORWARD -j IPV6TUNNEL_FORWARD": exitStatus(t, 1),
 			}
 		}
 		backend := NewSystemBackendWithRunner(runner)
-		observation, err := backend.Observe(ObserveInput{Config: firewallObserveConfig(enabled)})
+		observation, err := backend.Observe(ObserveInput{Config: firewallTestConfig(enabled)})
 		if err != nil {
 			t.Fatalf("Observe() error: %v", err)
 		}
@@ -686,11 +687,11 @@ func TestRepairReinstallsOnlyChainsWithMissingJump(t *testing.T) {
 			"ip -6 addr show dev sit-6in4": []byte("50: sit-6in4: <UP> mtu 1472\n    inet6 2001:470::2/64 scope global\n"),
 		},
 		errors: map[string]error{
-			"ip6tables -w 5 -t filter -C FORWARD -j IPV6TUNNEL_FORWARD": fmt.Errorf("exit status 1"),
+			"ip6tables -w 5 -t filter -C FORWARD -j IPV6TUNNEL_FORWARD": exitStatus(t, 1),
 		},
 	}
 	backend := NewSystemBackendWithRunner(runner)
-	if err := backend.Repair(RepairInput{Config: firewallObserveConfig(true)}); err != nil {
+	if err := backend.Repair(RepairInput{Config: firewallTestConfig(true)}); err != nil {
 		t.Fatalf("Repair() error: %v", err)
 	}
 	for _, want := range []string{
@@ -710,7 +711,7 @@ func TestProbePassesWhenOneOfThreeRepliesArrives(t *testing.T) {
 	runner := &fakeCommandRunner{
 		outputs: map[string][]byte{
 			// ping exits 0 as soon as any reply arrived; the lost ones only show in the summary.
-			"ping -6 -n -c 3 -W 3 2001:4860:4860::8888": []byte("64 bytes from 2001:4860:4860::8888: icmp_seq=3 ttl=118 time=65.2 ms\n\n" +
+			"ping -6 -n -c 3 -W 1 2001:4860:4860::8888": []byte("64 bytes from 2001:4860:4860::8888: icmp_seq=3 ttl=118 time=65.2 ms\n\n" +
 				"3 packets transmitted, 1 received, 66.6667% packet loss, time 2003ms\n"),
 		},
 	}
@@ -727,7 +728,7 @@ func TestProbePassesWhenOneOfThreeRepliesArrives(t *testing.T) {
 func TestProbeFailsWhenNoReplyArrives(t *testing.T) {
 	runner := &fakeCommandRunner{
 		errors: map[string]error{
-			"ping -6 -n -c 3 -W 3 2001:4860:4860::8888": fmt.Errorf("exit status 1"),
+			"ping -6 -n -c 3 -W 1 2001:4860:4860::8888": exitStatus(t, 1),
 		},
 	}
 	backend := NewSystemBackendWithRunner(runner)
@@ -737,5 +738,44 @@ func TestProbeFailsWhenNoReplyArrives(t *testing.T) {
 	}
 	if result.PingOK {
 		t.Fatalf("Probe() = %+v, want failed", result)
+	}
+}
+
+// exitStatus returns the error a real command exiting with code gives, as iptables -C does.
+func exitStatus(t *testing.T, code int) error {
+	t.Helper()
+	err := exec.Command("sh", "-c", fmt.Sprintf("exit %d", code)).Run()
+	if err == nil {
+		t.Fatalf("exit %d did not fail", code)
+	}
+	return err
+}
+
+func TestFirewallCheckErrorIsNotAMissingJump(t *testing.T) {
+	lockTimeout := map[string]error{
+		// iptables exits 4 when it gave up waiting for the xtables lock.
+		"ip6tables -w 5 -t filter -C INPUT -j IPV6TUNNEL_INPUT6": exitStatus(t, 4),
+	}
+	runner := &fakeCommandRunner{
+		outputs: map[string][]byte{
+			"ip -6 addr show dev sit-6in4": []byte("50: sit-6in4: <UP> mtu 1472\n    inet6 2001:470::2/64 scope global\n"),
+		},
+		errors: lockTimeout,
+	}
+	backend := NewSystemBackendWithRunner(runner)
+	observation, err := backend.Observe(ObserveInput{Config: firewallTestConfig(true)})
+	if err == nil {
+		t.Fatal("Observe() error = nil, want the failed firewall check")
+	}
+	if len(observation.MissingFirewallJumps) != 0 {
+		t.Fatalf("MissingFirewallJumps = %v, want none for a failed check", observation.MissingFirewallJumps)
+	}
+	if err := backend.Repair(RepairInput{Config: firewallTestConfig(true)}); err == nil {
+		t.Fatal("Repair() error = nil, want the failed firewall check")
+	}
+	for _, call := range runner.calls {
+		if strings.Contains(call, " -F ") {
+			t.Fatalf("repair flushed a chain after a failed check: %q", call)
+		}
 	}
 }

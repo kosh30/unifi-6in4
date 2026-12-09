@@ -20,6 +20,9 @@ const (
 	firewallJumpMissingReasonPrefix       = "firewall jump missing: "
 )
 
+// driftReasonPrefixes mark the degraded reasons that driftReasons owns and recomputes on every observation.
+var driftReasonPrefixes = []string{managedIPv6AddressMissingReasonPrefix, firewallJumpMissingReasonPrefix}
+
 // ServiceParams holds construction parameters for the control service.
 type ServiceParams struct {
 	ConfigPath string
@@ -610,7 +613,7 @@ func (s *Service) removeDegradedReasonLocked(reason string) {
 func (s *Service) replaceDriftReasonsLocked(reasons []string) {
 	filtered := make([]string, 0, len(s.state.DegradedReasons)+len(reasons))
 	for _, currentReason := range s.state.DegradedReasons {
-		if strings.HasPrefix(currentReason, managedIPv6AddressMissingReasonPrefix) || strings.HasPrefix(currentReason, firewallJumpMissingReasonPrefix) {
+		if hasAnyPrefix(currentReason, driftReasonPrefixes) {
 			continue
 		}
 		filtered = append(filtered, currentReason)
@@ -697,4 +700,13 @@ func loadOrCreateConfigDocument(path string) (*config.Document, *config.Config, 
 		return nil, nil, err
 	}
 	return config.DocumentFromConfig(cfg, config.StorageFormatLegacy), cfg, nil
+}
+
+func hasAnyPrefix(value string, prefixes []string) bool {
+	for _, prefix := range prefixes {
+		if strings.HasPrefix(value, prefix) {
+			return true
+		}
+	}
+	return false
 }
