@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -163,6 +164,17 @@ func (s *Service) UpdateConfigDocument(document *config.Document) error {
 	}
 	s.document = updatedDocument
 	s.config = updatedConfig
+	// Both sides go through Clone, which turns empty slices into nil, so only real changes differ.
+	if reflect.DeepEqual(updatedConfig.Clone(), currentConfig) {
+		// Nothing the dataplane uses changed (a rename, an inactive draft): save without touching the tunnel.
+		if err := config.SaveDocument(s.configPath, updatedDocument); err != nil {
+			s.document = currentDocument
+			s.config = currentConfig
+			return err
+		}
+		s.applyDocumentStatusLocked(updatedDocument)
+		return SaveState(s.statePath, s.state)
+	}
 	if err := s.reconcileLocked(false); err != nil {
 		return s.rollbackConfigUpdateLocked(currentDocument, currentConfig, currentState, err)
 	}
@@ -355,6 +367,19 @@ func (s *Service) reconcile(force bool) error {
 	return s.reconcileLocked(force)
 }
 
+// applyDocumentStatusLocked sets the status fields that depend only on the document, not on the dataplane.
+func (s *Service) applyDocumentStatusLocked(document *config.Document) {
+	s.state.Interface = tunnel.InterfaceName
+	s.state.DesiredEnabled = document.TunnelEnabled
+	s.state.ActiveProfileID = document.ActiveProfileID
+	s.state.ActiveProfileName = ""
+	s.state.ActiveBroker = ""
+	if activeProfile, err := document.ActiveProfile(); err == nil {
+		s.state.ActiveProfileName = activeProfile.Name
+		s.state.ActiveBroker = activeProfile.Config.Tunnel.Broker
+	}
+}
+
 func (s *Service) reconcileLocked(force bool) error {
 	document := s.document.Clone()
 	cfg := s.config.Clone()
@@ -368,15 +393,7 @@ func (s *Service) reconcileLocked(force bool) error {
 		"active_profile", document.ActiveProfileID,
 		"config_valid", len(validationReasons) == 0,
 	)
-	s.state.Interface = tunnel.InterfaceName
-	s.state.DesiredEnabled = document.TunnelEnabled
-	s.state.ActiveProfileID = document.ActiveProfileID
-	s.state.ActiveProfileName = ""
-	s.state.ActiveBroker = ""
-	if activeProfile, err := document.ActiveProfile(); err == nil {
-		s.state.ActiveProfileName = activeProfile.Name
-		s.state.ActiveBroker = activeProfile.Config.Tunnel.Broker
-	}
+	s.applyDocumentStatusLocked(document)
 	s.state.ConfigValid = len(validationReasons) == 0
 	s.state.ReconcileState = tunnel.ReconcileReconciling
 	advertised, advertiserErr := advertisedNetworks(cfg, validationReasons)

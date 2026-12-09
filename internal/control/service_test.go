@@ -877,3 +877,52 @@ func TestServiceWithdrawsOnlyDroppedNetworksOnPrefixChange(t *testing.T) {
 		t.Fatalf("Stop keep lists = %v, want one Stop(%v)", log.stopped, want)
 	}
 }
+
+func TestServiceSaveWithoutActiveConfigChangeSkipsReconcile(t *testing.T) {
+	stubAdvertisers(t)
+	backend := &fakeBackend{observation: Observation{TunnelUp: true}, reconcileErrs: []error{nil, errors.New("WAN down")}}
+	service := newLANService(t, backend)
+	if err := service.reconcile(true); err != nil {
+		t.Fatalf("reconcile() error: %v", err)
+	}
+	next := service.GetConfigDocument().Clone()
+	next.Profiles[0].Name = "Renamed"
+	next.Profiles = append(next.Profiles, config.Profile{ID: "draft", Name: "Draft"})
+	if err := service.UpdateConfigDocument(next); err != nil {
+		t.Fatalf("UpdateConfigDocument() error: %v, want the save to succeed without a reconcile", err)
+	}
+	if len(backend.reconcileCalls) != 1 {
+		t.Fatalf("reconcile calls = %d, want only the initial one", len(backend.reconcileCalls))
+	}
+	persisted, err := config.LoadDocument(service.configPath)
+	if err != nil {
+		t.Fatalf("LoadDocument() error: %v", err)
+	}
+	if persisted.Profiles[0].Name != "Renamed" || len(persisted.Profiles) != 2 {
+		t.Fatalf("persisted profiles = %+v, want the rename and the draft", persisted.Profiles)
+	}
+	status, err := service.Status()
+	if err != nil {
+		t.Fatalf("Status() error: %v", err)
+	}
+	if status.ActiveProfileName != "Renamed" || status.ReconcileState != "ready" {
+		t.Fatalf("status = %q %q, want Renamed and still ready", status.ActiveProfileName, status.ReconcileState)
+	}
+}
+
+func TestServiceSaveWithActiveConfigChangeReconciles(t *testing.T) {
+	stubAdvertisers(t)
+	backend := &fakeBackend{observation: Observation{TunnelUp: true}}
+	service := newLANService(t, backend)
+	if err := service.reconcile(true); err != nil {
+		t.Fatalf("reconcile() error: %v", err)
+	}
+	next := service.GetConfigDocument().Clone()
+	next.Profiles[0].Config.Health.IntervalSec = 45
+	if err := service.UpdateConfigDocument(next); err != nil {
+		t.Fatalf("UpdateConfigDocument() error: %v", err)
+	}
+	if len(backend.reconcileCalls) != 2 {
+		t.Fatalf("reconcile calls = %d, want the change to reconcile", len(backend.reconcileCalls))
+	}
+}
