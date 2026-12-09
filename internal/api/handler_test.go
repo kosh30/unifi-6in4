@@ -537,3 +537,20 @@ func TestServerRejectsForeignHostName(t *testing.T) {
 		}
 	}
 }
+
+func TestHandleUpdateConfigRejectsOversizedBody(t *testing.T) {
+	controller := &mockController{document: config.DefaultDocument()}
+	handler := api.NewHandler(controller)
+	body, _ := json.Marshal(config.DefaultDocument())
+	// Valid JSON padded past the cap, so only the size can make it fail.
+	body = append(body, bytes.Repeat([]byte(" "), 1<<20)...)
+	req := httptest.NewRequest(http.MethodPut, "/api/config", bytes.NewReader(body))
+	w := httptest.NewRecorder()
+	handler.HandleUpdateConfig(w, req)
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want %d", w.Code, http.StatusRequestEntityTooLarge)
+	}
+	if controller.updatedDocument != nil {
+		t.Fatal("oversized body changed the config")
+	}
+}

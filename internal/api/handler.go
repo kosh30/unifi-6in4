@@ -15,6 +15,8 @@ import (
 const (
 	defaultLogTailLines = 200
 	maxLogTailLines     = 2000
+	// maxConfigBodyBytes is far above any real config and keeps a client from filling the router's memory.
+	maxConfigBodyBytes = 1 << 20
 )
 
 // Controller abstracts daemon control-plane operations for HTTP handlers.
@@ -108,7 +110,12 @@ func (h *Handler) HandleGetLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) HandleUpdateConfig(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(r.Body)
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxConfigBodyBytes))
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		http.Error(w, "config body too large", http.StatusRequestEntityTooLarge)
+		return
+	}
 	if err != nil {
 		http.Error(w, "read request body: "+err.Error(), http.StatusBadRequest)
 		return

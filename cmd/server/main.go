@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/eagle23/unifi-tunnel-4to6/internal/api"
 	"github.com/eagle23/unifi-tunnel-4to6/internal/control"
@@ -77,7 +78,9 @@ func runServe(args []string) {
 	}()
 	addr := fmt.Sprintf("0.0.0.0:%d", service.GetConfig().Server.Port)
 	slog.Info("HTTP server listening", "addr", addr, "control_socket", controlSocketPath)
-	if err := http.ListenAndServe(addr, server); err != nil {
+	// ReadHeaderTimeout drops clients that open connections and never finish the request headers.
+	publicServer := &http.Server{Addr: addr, Handler: server, ReadHeaderTimeout: 10 * time.Second}
+	if err := publicServer.ListenAndServe(); err != nil {
 		slog.Error("HTTP server stopped", "error", err)
 		os.Exit(1)
 	}
