@@ -355,9 +355,9 @@ func (b *SystemBackend) Observe(input ObserveInput) (*Observation, error) {
 	return observation, nil
 }
 
-// Probe runs a single IPv6 ping probe.
+// Probe pings target three times; ping exits 0 if any reply arrived, so one lost packet does not fail the check.
 func (b *SystemBackend) Probe(target string) (ProbeResult, error) {
-	args := []string{"-6", "-n", "-c", "1", "-W", "3"}
+	args := []string{"-6", "-n", "-c", "3", "-W", "3"}
 	sourceAddress, err := b.resolveProbeSourceAddress(target)
 	if err != nil {
 		return ProbeResult{}, err

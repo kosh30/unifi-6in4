@@ -232,7 +232,7 @@ func TestProbeUsesRouteSelectedGlobalSource(t *testing.T) {
 	runner := &fakeCommandRunner{
 		outputs: map[string][]byte{
 			"ip -6 route get 2001:4860:4860::8888":                               []byte("2001:4860:4860::8888 from :: dev sit-6in4 src 2a0b:4140:3d89:100::1 metric 1024 pref medium\n"),
-			"ping -6 -n -c 1 -W 3 -I 2a0b:4140:3d89:100::1 2001:4860:4860::8888": []byte("64 bytes from 2001:4860:4860::8888: icmp_seq=1 ttl=118 time=72.5 ms\n"),
+			"ping -6 -n -c 3 -W 3 -I 2a0b:4140:3d89:100::1 2001:4860:4860::8888": []byte("64 bytes from 2001:4860:4860::8888: icmp_seq=1 ttl=118 time=72.5 ms\n"),
 		},
 	}
 	backend := NewSystemBackendWithRunner(runner)
@@ -246,7 +246,7 @@ func TestProbeUsesRouteSelectedGlobalSource(t *testing.T) {
 	if actualResult.PingMs != 72 {
 		t.Fatalf("Probe() PingMs = %d, want 72", actualResult.PingMs)
 	}
-	if !containsCommand(runner.calls, "ping -6 -n -c 1 -W 3 -I 2a0b:4140:3d89:100::1 2001:4860:4860::8888") {
+	if !containsCommand(runner.calls, "ping -6 -n -c 3 -W 3 -I 2a0b:4140:3d89:100::1 2001:4860:4860::8888") {
 		t.Fatalf("expected source-bound ping, calls = %v", runner.calls)
 	}
 }
@@ -255,7 +255,7 @@ func TestProbeFallsBackToPlainPingWithoutGlobalRouteSource(t *testing.T) {
 	runner := &fakeCommandRunner{
 		outputs: map[string][]byte{
 			"ip -6 route get 2001:4860:4860::8888":      []byte("2001:4860:4860::8888 from :: dev sit-6in4 src fd42:4242:4242:1::2 metric 1024 pref medium\n"),
-			"ping -6 -n -c 1 -W 3 2001:4860:4860::8888": []byte("64 bytes from 2001:4860:4860::8888: icmp_seq=1 ttl=118 time=80.1 ms\n"),
+			"ping -6 -n -c 3 -W 3 2001:4860:4860::8888": []byte("64 bytes from 2001:4860:4860::8888: icmp_seq=1 ttl=118 time=80.1 ms\n"),
 		},
 	}
 	backend := NewSystemBackendWithRunner(runner)
@@ -266,7 +266,7 @@ func TestProbeFallsBackToPlainPingWithoutGlobalRouteSource(t *testing.T) {
 	if !actualResult.PingOK {
 		t.Fatal("Probe() PingOK = false, want true")
 	}
-	if !containsCommand(runner.calls, "ping -6 -n -c 1 -W 3 2001:4860:4860::8888") {
+	if !containsCommand(runner.calls, "ping -6 -n -c 3 -W 3 2001:4860:4860::8888") {
 		t.Fatalf("expected plain ping fallback, calls = %v", runner.calls)
 	}
 }
@@ -703,5 +703,39 @@ func TestRepairReinstallsOnlyChainsWithMissingJump(t *testing.T) {
 	}
 	if containsCommand(runner.calls, "ip6tables -w 5 -t filter -F IPV6TUNNEL_INPUT6") {
 		t.Fatalf("repair flushed a chain whose jump was present, calls = %v", runner.calls)
+	}
+}
+
+func TestProbePassesWhenOneOfThreeRepliesArrives(t *testing.T) {
+	runner := &fakeCommandRunner{
+		outputs: map[string][]byte{
+			// ping exits 0 as soon as any reply arrived; the lost ones only show in the summary.
+			"ping -6 -n -c 3 -W 3 2001:4860:4860::8888": []byte("64 bytes from 2001:4860:4860::8888: icmp_seq=3 ttl=118 time=65.2 ms\n\n" +
+				"3 packets transmitted, 1 received, 66.6667% packet loss, time 2003ms\n"),
+		},
+	}
+	backend := NewSystemBackendWithRunner(runner)
+	result, err := backend.Probe("2001:4860:4860::8888")
+	if err != nil {
+		t.Fatalf("Probe() error: %v", err)
+	}
+	if !result.PingOK || result.PingMs != 65 {
+		t.Fatalf("Probe() = %+v, want OK with 65 ms", result)
+	}
+}
+
+func TestProbeFailsWhenNoReplyArrives(t *testing.T) {
+	runner := &fakeCommandRunner{
+		errors: map[string]error{
+			"ping -6 -n -c 3 -W 3 2001:4860:4860::8888": fmt.Errorf("exit status 1"),
+		},
+	}
+	backend := NewSystemBackendWithRunner(runner)
+	result, err := backend.Probe("2001:4860:4860::8888")
+	if err != nil {
+		t.Fatalf("Probe() error: %v", err)
+	}
+	if result.PingOK {
+		t.Fatalf("Probe() = %+v, want failed", result)
 	}
 }
