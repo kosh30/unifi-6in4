@@ -23,7 +23,6 @@ install: build
 	scp scripts/install.sh $(ROUTER_USER)@$(ROUTER_HOST):/tmp/
 	scp bin/$(BINARY_NAME) $(ROUTER_USER)@$(ROUTER_HOST):/tmp/
 	scp scripts/tunnel.sh $(ROUTER_USER)@$(ROUTER_HOST):/tmp/
-	scp scripts/rc-local-fragment.sh $(ROUTER_USER)@$(ROUTER_HOST):/tmp/
 	ssh $(ROUTER_USER)@$(ROUTER_HOST) "chmod +x /tmp/install.sh && /tmp/install.sh"
 
 clean:

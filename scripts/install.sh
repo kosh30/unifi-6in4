@@ -57,7 +57,6 @@ sleep 1
 
 mv "${TEMP_DIR}/ipv6-tunnel-server" "${INSTALL_DIR}/ipv6-tunnel-server"
 mv "${TEMP_DIR}/tunnel.sh" "${INSTALL_DIR}/tunnel.sh"
-mv "${TEMP_DIR}/rc-local-fragment.sh" "${INSTALL_DIR}/rc-local-fragment.sh"
 
 chmod +x "${INSTALL_DIR}/ipv6-tunnel-server"
 chmod +x "${INSTALL_DIR}/tunnel.sh"
@@ -113,4 +112,4 @@ log_message "installation complete"
 UI_PORT=$(python3 -c "import json; print(json.load(open('${INSTALL_DIR}/config.json')).get('server',{}).get('port',9086))" 2>/dev/null || echo 9086)
 log_message "access UI at http://$(hostname -I | awk '{print $1}'):${UI_PORT}/"
 
-rm -f "${TEMP_DIR}/ipv6-tunnel-server" "${TEMP_DIR}/tunnel.sh" "${TEMP_DIR}/rc-local-fragment.sh"
+rm -f "${TEMP_DIR}/ipv6-tunnel-server" "${TEMP_DIR}/tunnel.sh"

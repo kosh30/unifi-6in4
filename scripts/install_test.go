@@ -19,7 +19,6 @@ func TestInstallScriptCreatesExecutableRcLocalWhenMissing(t *testing.T) {
 	}
 	writeExecutableFile(t, filepath.Join(uploadDir, "ipv6-tunnel-server"), "#!/bin/sh\nexit 0\n")
 	writeExecutableFile(t, filepath.Join(uploadDir, "tunnel.sh"), "#!/bin/sh\nexit 0\n")
-	writeExecutableFile(t, filepath.Join(uploadDir, "rc-local-fragment.sh"), "# --- ipv6-tunnel ---\n/data/ipv6-tunnel/tunnel.sh boot\n# --- /ipv6-tunnel ---\n")
 	command := exec.Command("bash", "scripts/install.sh")
 	command.Dir = filepath.Join("..")
 	command.Env = append(os.Environ(),
@@ -67,7 +66,6 @@ func TestInstallScriptRepairsExistingRcLocalFragmentOnlyFile(t *testing.T) {
 	}
 	writeExecutableFile(t, filepath.Join(uploadDir, "ipv6-tunnel-server"), "#!/bin/sh\nexit 0\n")
 	writeExecutableFile(t, filepath.Join(uploadDir, "tunnel.sh"), "#!/bin/sh\nexit 0\n")
-	writeExecutableFile(t, filepath.Join(uploadDir, "rc-local-fragment.sh"), "# --- ipv6-tunnel ---\n/data/ipv6-tunnel/tunnel.sh boot\n# --- /ipv6-tunnel ---\n")
 	if err := os.WriteFile(rcLocalPath, []byte("# --- ipv6-tunnel ---\n/data/ipv6-tunnel/tunnel.sh boot\n# --- /ipv6-tunnel ---\n"), 0o644); err != nil {
 		t.Fatalf("WriteFile(rcLocalPath) error: %v", err)
 	}
@@ -111,7 +109,6 @@ func installInto(t *testing.T, installDir string) string {
 	uploadDir := t.TempDir()
 	writeExecutableFile(t, filepath.Join(uploadDir, "ipv6-tunnel-server"), "#!/bin/sh\nexit 0\n")
 	writeExecutableFile(t, filepath.Join(uploadDir, "tunnel.sh"), "#!/bin/sh\nexit 0\n")
-	writeExecutableFile(t, filepath.Join(uploadDir, "rc-local-fragment.sh"), "")
 	command := exec.Command("bash", "scripts/install.sh")
 	command.Dir = filepath.Join("..")
 	command.Env = append(os.Environ(),
