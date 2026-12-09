@@ -492,7 +492,7 @@ func TestReconcileBlocksNewInboundConnectionsFromTunnel(t *testing.T) {
 			"ip link show ppp0":    []byte("40: ppp0: <POINTOPOINT,MULTICAST,NOARP,UP,LOWER_UP> mtu 1492 qdisc fq_codel state UNKNOWN mode DEFAULT group default qlen 1000\n"),
 		},
 		errors: map[string]error{
-			"ip6tables -C INPUT -j IPV6TUNNEL_INPUT6": fmt.Errorf("no such rule"),
+			"ip6tables -w 5 -t filter -C INPUT -j IPV6TUNNEL_INPUT6": fmt.Errorf("no such rule"),
 		},
 	}
 	backend := NewSystemBackendWithRunner(runner)
@@ -504,16 +504,118 @@ func TestReconcileBlocksNewInboundConnectionsFromTunnel(t *testing.T) {
 		t.Fatalf("Reconcile() error: %v", err)
 	}
 	for _, want := range []string{
-		"ip6tables -D INPUT -j IPV6TUNNEL_INPUT6",
-		"ip6tables -X IPV6TUNNEL_INPUT6",
-		"ip6tables -A IPV6TUNNEL_INPUT6 -i sit-6in4 -p ipv6-icmp -j RETURN",
-		"ip6tables -A IPV6TUNNEL_INPUT6 -i sit-6in4 -m state --state NEW -j DROP",
-		"ip6tables -I INPUT -j IPV6TUNNEL_INPUT6",
+		"ip6tables -w 5 -t filter -D INPUT -j IPV6TUNNEL_INPUT6",
+		"ip6tables -w 5 -t filter -X IPV6TUNNEL_INPUT6",
+		"ip6tables -w 5 -t filter -A IPV6TUNNEL_INPUT6 -i sit-6in4 -p ipv6-icmp -j RETURN",
+		"ip6tables -w 5 -t filter -A IPV6TUNNEL_INPUT6 -i sit-6in4 -m state --state NEW -j DROP",
+		"ip6tables -w 5 -t filter -I INPUT -j IPV6TUNNEL_INPUT6",
+		"iptables -w 5 -t filter -A IPV6TUNNEL_INPUT -i ppp0 -p 41 -j ACCEPT",
+		"ip6tables -w 5 -t mangle -A IPV6TUNNEL_MSS -o sit-6in4 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu",
 	} {
 		if !containsCommand(runner.calls, want) {
 			t.Fatalf("missing %q, calls = %v", want, runner.calls)
 		}
 	}
+}
+
+func TestReconcileInstallsBlockRulesBeforeTunnelComesUp(t *testing.T) {
+	runner := &fakeCommandRunner{
+		outputs: map[string][]byte{
+			"ip -4 addr show ppp0": []byte("40: ppp0    inet 78.36.199.233/32 scope global ppp0\n"),
+			"ip link show ppp0":    []byte("40: ppp0: <POINTOPOINT,MULTICAST,NOARP,UP,LOWER_UP> mtu 1492 qdisc fq_codel state UNKNOWN mode DEFAULT group default qlen 1000\n"),
+		},
+		errors: map[string]error{
+			"ip6tables -w 5 -t filter -C INPUT -j IPV6TUNNEL_INPUT6":    fmt.Errorf("no such rule"),
+			"ip6tables -w 5 -t filter -C FORWARD -j IPV6TUNNEL_FORWARD": fmt.Errorf("no such rule"),
+			"sysctl -w net.ipv6.conf.br0.accept_dad=0":                  fmt.Errorf("no such interface"),
+		},
+	}
+	backend := NewSystemBackendWithRunner(runner)
+	cfg := config.Defaults()
+	cfg.Tunnel.Enabled = true
+	cfg.Tunnel.RemoteEndpoint = "216.66.80.90"
+	cfg.Tunnel.LocalIPv6 = "2001:470:27:103d::2/64"
+	cfg.LAN.Enabled = true
+	cfg.LAN.Networks = []config.NetworkConfig{{Interface: "br0", Prefix: "2a0b:4140:3d89:100::/64"}}
+	if err := backend.Reconcile(ReconcileInput{Config: cfg, ConfigValid: true}); err == nil {
+		t.Fatalf("Reconcile() error = nil, want LAN interface failure")
+	}
+	if commandIndex(runner.calls, "ip tunnel del sit-6in4") > commandIndex(runner.calls, "ip6tables -w 5 -t filter -D INPUT -j IPV6TUNNEL_INPUT6") {
+		t.Fatalf("teardown removed block rules before deleting the old tunnel, calls = %v", runner.calls)
+	}
+	tunnelUp := commandIndex(runner.calls, "ip tunnel add sit-6in4 mode sit remote 216.66.80.90 local 78.36.199.233 ttl 255")
+	if tunnelUp < 0 {
+		t.Fatalf("tunnel was never added, calls = %v", runner.calls)
+	}
+	for _, want := range []string{
+		"ip6tables -w 5 -t filter -A IPV6TUNNEL_INPUT6 -i sit-6in4 -m state --state NEW -j DROP",
+		"ip6tables -w 5 -t filter -I INPUT -j IPV6TUNNEL_INPUT6",
+		"ip6tables -w 5 -t filter -A IPV6TUNNEL_FORWARD -i sit-6in4 -m state --state NEW -j DROP",
+		"ip6tables -w 5 -t filter -I FORWARD -j IPV6TUNNEL_FORWARD",
+	} {
+		if i := commandIndex(runner.calls, want); i < 0 || i > tunnelUp {
+			t.Fatalf("%q at %d, want before tunnel add at %d, calls = %v", want, i, tunnelUp, runner.calls)
+		}
+	}
+}
+
+func TestReconcileFailsWhenBlockRuleCannotBeInstalled(t *testing.T) {
+	for _, failing := range []string{
+		"ip6tables -w 5 -t filter -A IPV6TUNNEL_INPUT6 -i sit-6in4 -m state --state NEW -j DROP",
+		"ip6tables -w 5 -t filter -I FORWARD -j IPV6TUNNEL_FORWARD",
+	} {
+		runner := &fakeCommandRunner{
+			outputs: map[string][]byte{
+				"ip -4 addr show ppp0": []byte("40: ppp0    inet 78.36.199.233/32 scope global ppp0\n"),
+				"ip link show ppp0":    []byte("40: ppp0: <POINTOPOINT,MULTICAST,NOARP,UP,LOWER_UP> mtu 1492 qdisc fq_codel state UNKNOWN mode DEFAULT group default qlen 1000\n"),
+			},
+			errors: map[string]error{
+				"ip6tables -w 5 -t filter -C FORWARD -j IPV6TUNNEL_FORWARD": fmt.Errorf("no such rule"),
+				failing: fmt.Errorf("xtables lock"),
+			},
+		}
+		cfg := config.Defaults()
+		cfg.Tunnel.Enabled = true
+		cfg.Tunnel.RemoteEndpoint = "216.66.80.90"
+		cfg.Tunnel.LocalIPv6 = "2001:470:27:103d::2/64"
+		err := NewSystemBackendWithRunner(runner).Reconcile(ReconcileInput{Config: cfg, ConfigValid: true})
+		if err == nil {
+			t.Fatalf("Reconcile() error = nil with %q failing", failing)
+		}
+		for _, call := range runner.calls {
+			if strings.HasPrefix(call, "ip tunnel add") {
+				t.Fatalf("tunnel added although %q failed, calls = %v", failing, runner.calls)
+			}
+		}
+	}
+}
+
+func TestReconcileToleratesFailingMSSClamp(t *testing.T) {
+	runner := &fakeCommandRunner{
+		outputs: map[string][]byte{
+			"ip -4 addr show ppp0": []byte("40: ppp0    inet 78.36.199.233/32 scope global ppp0\n"),
+			"ip link show ppp0":    []byte("40: ppp0: <POINTOPOINT,MULTICAST,NOARP,UP,LOWER_UP> mtu 1492 qdisc fq_codel state UNKNOWN mode DEFAULT group default qlen 1000\n"),
+		},
+		errors: map[string]error{
+			"ip6tables -w 5 -t mangle -A IPV6TUNNEL_MSS -o sit-6in4 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu": fmt.Errorf("no TCPMSS target"),
+		},
+	}
+	cfg := config.Defaults()
+	cfg.Tunnel.Enabled = true
+	cfg.Tunnel.RemoteEndpoint = "216.66.80.90"
+	cfg.Tunnel.LocalIPv6 = "2001:470:27:103d::2/64"
+	if err := NewSystemBackendWithRunner(runner).Reconcile(ReconcileInput{Config: cfg, ConfigValid: true}); err != nil {
+		t.Fatalf("Reconcile() error = %v, want MSS clamp to stay best-effort", err)
+	}
+}
+
+func commandIndex(calls []string, expected string) int {
+	for i, call := range calls {
+		if call == expected {
+			return i
+		}
+	}
+	return -1
 }
 
 func containsCommand(calls []string, expected string) bool {

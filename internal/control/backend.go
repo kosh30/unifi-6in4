@@ -116,6 +116,10 @@ func (b *SystemBackend) Reconcile(input ReconcileInput) error {
 		return err
 	}
 	input.Config.Tunnel.MTU = resolvedMTU
+	// Block rules match the tunnel by name, so they are in place before the link exists.
+	if err := b.installFirewall(input.Config.Server.WANInterface); err != nil {
+		return err
+	}
 	b.runBestEffort("modprobe", "sit")
 	if err := b.run("ip", "route", "replace", input.Config.Tunnel.RemoteEndpoint+"/32", "dev", input.Config.Server.WANInterface, "src", wanIP); err != nil {
 		return err
@@ -160,32 +164,63 @@ func (b *SystemBackend) Reconcile(input ReconcileInput) error {
 	if err := b.run("ip", defaultRouteArgs...); err != nil {
 		return err
 	}
-	// IPv4: allow protocol 41 (6in4) on WAN
-	b.runBestEffort("iptables", "-N", iptablesChainInput)
-	b.runBestEffort("iptables", "-F", iptablesChainInput)
-	b.runBestEffort("iptables", "-A", iptablesChainInput, "-i", input.Config.Server.WANInterface, "-p", "41", "-j", "ACCEPT")
-	b.ensureJump("iptables", "INPUT", iptablesChainInput)
-	// IPv6: stateful forwarding through tunnel
-	b.runBestEffort("ip6tables", "-N", iptablesChainForward)
-	b.runBestEffort("ip6tables", "-F", iptablesChainForward)
-	b.runBestEffort("ip6tables", "-A", iptablesChainForward, "-i", tunnel.InterfaceName, "-m", "state", "--state", "ESTABLISHED,RELATED", "-j", "ACCEPT")
-	b.runBestEffort("ip6tables", "-A", iptablesChainForward, "-o", tunnel.InterfaceName, "-j", "ACCEPT")
-	b.runBestEffort("ip6tables", "-A", iptablesChainForward, "-i", tunnel.InterfaceName, "-m", "state", "--state", "NEW", "-j", "DROP")
-	b.ensureJump("ip6tables", "FORWARD", iptablesChainForward)
-	// IPv6: keep the router itself (web UI, SSH) closed to new connections from the
-	// internet over the tunnel; the daemon listens on all addresses and UniFi's own
-	// rules may not cover sit-6in4. ICMPv6 falls through to the existing rules.
-	b.runBestEffort("ip6tables", "-N", ip6tablesChainInput)
-	b.runBestEffort("ip6tables", "-F", ip6tablesChainInput)
-	b.runBestEffort("ip6tables", "-A", ip6tablesChainInput, "-i", tunnel.InterfaceName, "-p", "ipv6-icmp", "-j", "RETURN")
-	b.runBestEffort("ip6tables", "-A", ip6tablesChainInput, "-i", tunnel.InterfaceName, "-m", "state", "--state", "NEW", "-j", "DROP")
-	b.ensureJump("ip6tables", "INPUT", ip6tablesChainInput)
-	// TCP MSS clamping — prevents broken sites due to PMTUD failures
-	b.runBestEffort("ip6tables", "-t", "mangle", "-N", iptablesChainMSS)
-	b.runBestEffort("ip6tables", "-t", "mangle", "-F", iptablesChainMSS)
-	b.runBestEffort("ip6tables", "-t", "mangle", "-A", iptablesChainMSS, "-o", tunnel.InterfaceName, "-p", "tcp", "--tcp-flags", "SYN,RST", "SYN", "-j", "TCPMSS", "--clamp-mss-to-pmtu")
-	b.ensureJumpTable("ip6tables", "mangle", "FORWARD", iptablesChainMSS)
 	return nil
+}
+
+type firewallChain struct {
+	binary, table, parent, name string
+	rules                       [][]string
+	// blocks marks a chain that keeps the internet out; failing to install it fails the reconcile.
+	blocks bool
+}
+
+func firewallChains(wanInterface string) []firewallChain {
+	return []firewallChain{
+		// IPv6: keep the router itself (web UI, SSH) closed to new connections from the
+		// internet over the tunnel; the daemon listens on all addresses and UniFi's own
+		// rules may not cover sit-6in4. ICMPv6 falls through to the existing rules.
+		{"ip6tables", "filter", "INPUT", ip6tablesChainInput, [][]string{
+			{"-i", tunnel.InterfaceName, "-p", "ipv6-icmp", "-j", "RETURN"},
+			{"-i", tunnel.InterfaceName, "-m", "state", "--state", "NEW", "-j", "DROP"},
+		}, true},
+		// IPv6: stateful forwarding through tunnel
+		{"ip6tables", "filter", "FORWARD", iptablesChainForward, [][]string{
+			{"-i", tunnel.InterfaceName, "-m", "state", "--state", "ESTABLISHED,RELATED", "-j", "ACCEPT"},
+			{"-o", tunnel.InterfaceName, "-j", "ACCEPT"},
+			{"-i", tunnel.InterfaceName, "-m", "state", "--state", "NEW", "-j", "DROP"},
+		}, true},
+		// IPv4: allow protocol 41 (6in4) on WAN
+		{"iptables", "filter", "INPUT", iptablesChainInput, [][]string{
+			{"-i", wanInterface, "-p", "41", "-j", "ACCEPT"},
+		}, false},
+		// TCP MSS clamping — prevents broken sites due to PMTUD failures
+		{"ip6tables", "mangle", "FORWARD", iptablesChainMSS, [][]string{
+			{"-o", tunnel.InterfaceName, "-p", "tcp", "--tcp-flags", "SYN,RST", "SYN", "-j", "TCPMSS", "--clamp-mss-to-pmtu"},
+		}, false},
+	}
+}
+
+func (b *SystemBackend) installFirewall(wanInterface string) error {
+	for _, chain := range firewallChains(wanInterface) {
+		if err := b.installChain(chain); err != nil && chain.blocks {
+			return err
+		}
+	}
+	return nil
+}
+
+func (b *SystemBackend) installChain(chain firewallChain) error {
+	// Fails when the chain survived teardown; -F below empties it either way.
+	_ = b.xtables(chain.binary, "-t", chain.table, "-N", chain.name)
+	if err := b.xtables(chain.binary, "-t", chain.table, "-F", chain.name); err != nil {
+		return err
+	}
+	for _, rule := range chain.rules {
+		if err := b.xtables(chain.binary, append([]string{"-t", chain.table, "-A", chain.name}, rule...)...); err != nil {
+			return err
+		}
+	}
+	return b.ensureJump(chain.binary, chain.table, chain.parent, chain.name)
 }
 
 func (b *SystemBackend) resolveTunnelMTU(configuredMTU int, wanInterface string) (int, error) {
@@ -318,18 +353,6 @@ func (b *SystemBackend) Probe(target string) (ProbeResult, error) {
 }
 
 func (b *SystemBackend) teardown(applied AppliedState) {
-	b.removeJump("iptables", "INPUT", iptablesChainInput)
-	b.runBestEffort("iptables", "-F", iptablesChainInput)
-	b.runBestEffort("iptables", "-X", iptablesChainInput)
-	b.removeJump("ip6tables", "FORWARD", iptablesChainForward)
-	b.runBestEffort("ip6tables", "-F", iptablesChainForward)
-	b.runBestEffort("ip6tables", "-X", iptablesChainForward)
-	b.removeJump("ip6tables", "INPUT", ip6tablesChainInput)
-	b.runBestEffort("ip6tables", "-F", ip6tablesChainInput)
-	b.runBestEffort("ip6tables", "-X", ip6tablesChainInput)
-	b.removeJumpTable("ip6tables", "mangle", "FORWARD", iptablesChainMSS)
-	b.runBestEffort("ip6tables", "-t", "mangle", "-F", iptablesChainMSS)
-	b.runBestEffort("ip6tables", "-t", "mangle", "-X", iptablesChainMSS)
 	for _, network := range applied.Networks {
 		gatewayAddress, err := gatewayForPrefix(network.Prefix)
 		if err != nil {
@@ -342,6 +365,12 @@ func (b *SystemBackend) teardown(applied AppliedState) {
 	}
 	b.runBestEffort("ip", "-6", "route", "del", "::/0", "dev", tunnel.InterfaceName)
 	b.runBestEffort("ip", "tunnel", "del", tunnel.InterfaceName)
+	// Firewall goes last so the old tunnel is never up without its block rules.
+	for _, chain := range firewallChains("") {
+		b.removeJump(chain.binary, chain.table, chain.parent, chain.name)
+		_ = b.xtables(chain.binary, "-t", chain.table, "-F", chain.name)
+		_ = b.xtables(chain.binary, "-t", chain.table, "-X", chain.name)
+	}
 }
 
 func (b *SystemBackend) getWANIPv4(interfaceName string) (string, error) {
@@ -490,26 +519,23 @@ func (b *SystemBackend) runBestEffort(name string, args ...string) {
 	_, _ = b.runner.CombinedOutput(name, args...)
 }
 
-// ensureJump adds a -j jump rule to parentChain if not already present.
-func (b *SystemBackend) ensureJump(binary string, parentChain string, targetChain string) {
-	if _, err := b.runner.CombinedOutput(binary, "-C", parentChain, "-j", targetChain); err != nil {
-		b.runBestEffort(binary, "-I", parentChain, "-j", targetChain)
+// xtables runs iptables or ip6tables, waiting for the xtables lock instead of failing while another
+// process holds it; the wait is bounded so a stuck lock degrades the reconcile instead of hanging it.
+func (b *SystemBackend) xtables(binary string, args ...string) error {
+	return b.run(binary, append([]string{"-w", "5"}, args...)...)
+}
+
+// ensureJump adds a -j jump rule to parentChain in table if not already present.
+func (b *SystemBackend) ensureJump(binary string, table string, parentChain string, targetChain string) error {
+	if b.xtables(binary, "-t", table, "-C", parentChain, "-j", targetChain) == nil {
+		return nil
 	}
+	return b.xtables(binary, "-t", table, "-I", parentChain, "-j", targetChain)
 }
 
-// removeJump removes a -j jump rule from parentChain.
-func (b *SystemBackend) removeJump(binary string, parentChain string, targetChain string) {
-	b.runBestEffort(binary, "-D", parentChain, "-j", targetChain)
-}
-
-func (b *SystemBackend) ensureJumpTable(binary string, table string, parentChain string, targetChain string) {
-	if _, err := b.runner.CombinedOutput(binary, "-t", table, "-C", parentChain, "-j", targetChain); err != nil {
-		b.runBestEffort(binary, "-t", table, "-I", parentChain, "-j", targetChain)
-	}
-}
-
-func (b *SystemBackend) removeJumpTable(binary string, table string, parentChain string, targetChain string) {
-	b.runBestEffort(binary, "-t", table, "-D", parentChain, "-j", targetChain)
+// removeJump removes a -j jump rule from parentChain in table.
+func (b *SystemBackend) removeJump(binary string, table string, parentChain string, targetChain string) {
+	_ = b.xtables(binary, "-t", table, "-D", parentChain, "-j", targetChain)
 }
 
 func gatewayForPrefix(prefixValue string) (string, error) {

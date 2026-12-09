@@ -3,6 +3,7 @@ package control
 import (
 	"errors"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -557,6 +558,9 @@ func TestServiceRetriesFailedInitialReconcileInBackground(t *testing.T) {
 	defer service.Stop()
 	if err := service.Start(); err == nil {
 		t.Fatal("Start() error = nil, want initial reconcile failure")
+	}
+	if status, _ := service.Status(); status.ReconcileState != "degraded" || !strings.Contains(status.LastError, "device not ready") {
+		t.Fatalf("after failed reconcile state = %q, last error = %q, want degraded with the reason", status.ReconcileState, status.LastError)
 	}
 	deadline := time.Now().Add(7 * time.Second)
 	for time.Now().Before(deadline) {
