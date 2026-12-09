@@ -378,14 +378,24 @@ func (s *Service) reconcileLocked(force bool) error {
 	s.state.ConfigValid = len(validationReasons) == 0
 	s.state.ReconcileState = tunnel.ReconcileReconciling
 	advertised, advertiserErr := advertisedNetworks(cfg, validationReasons)
-	s.stopAdvertiserLocked(advertised)
 	backendErr := s.backend.Reconcile(ReconcileInput{
 		Config:      cfg,
 		ConfigValid: len(validationReasons) == 0,
 		Applied:     previousApplied,
 	})
+	// The old sender stops only once the new one runs: if nothing advertises the networks
+	// any more, all are withdrawn so clients drop IPv6 now instead of after 30 minutes.
+	previousAdvertiser := s.advertiser
+	s.advertiser = nil
 	if backendErr == nil && advertiserErr == nil && len(advertised) > 0 {
 		advertiserErr = s.startAdvertiserLocked(cfg, advertised)
+	}
+	if previousAdvertiser != nil {
+		keep := advertised
+		if backendErr != nil || advertiserErr != nil {
+			keep = nil
+		}
+		previousAdvertiser.Stop(keep)
 	}
 	observation, observeErr := s.backend.Observe(buildObserveInput(cfg, validationReasons))
 	if observation == nil {
