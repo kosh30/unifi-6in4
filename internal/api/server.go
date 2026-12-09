@@ -1,9 +1,6 @@
 package api
 
-import (
-	"net/http"
-	"strings"
-)
+import "net/http"
 
 // TokenFunc returns the current auth token. Called on every request so config changes take effect.
 type TokenFunc func() string
@@ -30,7 +27,9 @@ func NewServer(h *Handler, getToken TokenFunc, webFS http.FileSystem) http.Handl
 	if webFS != nil {
 		mux.Handle("/", http.FileServer(webFS))
 	}
-	return corsMiddleware(mux)
+	// Rejects cross-site writes from browsers (CSRF); curl and the CLI send no
+	// Sec-Fetch-Site or Origin header and pass. The UI is same-origin and needs no CORS.
+	return http.NewCrossOriginProtection().Handler(mux)
 }
 
 // NewControlServer builds the local control transport handler without external auth or static files.
@@ -49,19 +48,4 @@ func newAPIMux(h *Handler) *http.ServeMux {
 	apiMux.HandleFunc("POST /api/tunnel/down", h.HandleTunnelDown)
 	apiMux.HandleFunc("POST /api/tunnel/restart", h.HandleTunnelRestart)
 	return apiMux
-}
-
-func corsMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/") {
-			w.Header().Set("Access-Control-Allow-Origin", "*")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, PUT, POST, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
-			if r.Method == http.MethodOptions {
-				w.WriteHeader(http.StatusNoContent)
-				return
-			}
-		}
-		next.ServeHTTP(w, r)
-	})
 }

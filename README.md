@@ -342,6 +342,8 @@ If `server.auth_token` is set, use:
 Authorization: Bearer <token>
 ```
 
+Browsers may only change state (`PUT`, `POST`) from the UI's own origin. A request sent by a page on another site gets `403 Forbidden`. `curl` and other non-browser clients are not affected.
+
 ## Important Behavior
 
 ### UI and tunnel are decoupled
