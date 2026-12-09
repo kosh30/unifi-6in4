@@ -340,7 +340,7 @@ func TestHasProblematicLinkLocalDetectsOnlyBrokenLinkLocalAddresses(t *testing.T
 	}
 }
 
-func TestRepairAddressesAddsMissingWithoutBounce(t *testing.T) {
+func TestRepairAddsMissingWithoutBounce(t *testing.T) {
 	runner := &fakeCommandRunner{
 		outputs: map[string][]byte{
 			"ip -6 addr show dev sit-6in4": []byte("50: sit-6in4: <UP> mtu 1472\n"),
@@ -355,8 +355,8 @@ func TestRepairAddressesAddsMissingWithoutBounce(t *testing.T) {
 	cfg.LAN.Networks = []config.NetworkConfig{
 		{Interface: "br0", Prefix: "2001:470:1f0e::/64"},
 	}
-	if err := backend.RepairAddresses(RepairInput{Config: cfg}); err != nil {
-		t.Fatalf("RepairAddresses() error: %v", err)
+	if err := backend.Repair(RepairInput{Config: cfg}); err != nil {
+		t.Fatalf("Repair() error: %v", err)
 	}
 	if !containsCommand(runner.calls, "ip -6 addr add 2001:470::2/64 dev sit-6in4") {
 		t.Fatalf("expected tunnel addr add, calls = %v", runner.calls)
@@ -365,13 +365,13 @@ func TestRepairAddressesAddsMissingWithoutBounce(t *testing.T) {
 		t.Fatalf("expected gateway addr add on br0, calls = %v", runner.calls)
 	}
 	for _, call := range runner.calls {
-		if strings.Contains(call, "ip tunnel") || strings.Contains(call, "iptables") || strings.Contains(call, "link set") {
+		if strings.Contains(call, "ip tunnel") || (strings.Contains(call, "iptables") && !strings.Contains(call, " -C ")) || strings.Contains(call, "link set") {
 			t.Fatalf("repair touched heavy-path command %q (calls=%v)", call, runner.calls)
 		}
 	}
 }
 
-func TestRepairAddressesSkipsWhenAddressesPresent(t *testing.T) {
+func TestRepairSkipsWhenAddressesPresent(t *testing.T) {
 	runner := &fakeCommandRunner{
 		outputs: map[string][]byte{
 			"ip -6 addr show dev sit-6in4": []byte("50: sit-6in4: <UP> mtu 1472\n    inet6 2001:470::2/64 scope global\n"),
@@ -386,8 +386,8 @@ func TestRepairAddressesSkipsWhenAddressesPresent(t *testing.T) {
 	cfg.LAN.Networks = []config.NetworkConfig{
 		{Interface: "br0", Prefix: "2001:470:1f0e::/64"},
 	}
-	if err := backend.RepairAddresses(RepairInput{Config: cfg}); err != nil {
-		t.Fatalf("RepairAddresses() error: %v", err)
+	if err := backend.Repair(RepairInput{Config: cfg}); err != nil {
+		t.Fatalf("Repair() error: %v", err)
 	}
 	for _, call := range runner.calls {
 		if strings.HasPrefix(call, "ip -6 addr add") {
@@ -396,7 +396,7 @@ func TestRepairAddressesSkipsWhenAddressesPresent(t *testing.T) {
 	}
 }
 
-func TestRepairAddressesReplacesDadfailedAddress(t *testing.T) {
+func TestRepairReplacesDadfailedAddress(t *testing.T) {
 	runner := &fakeCommandRunner{
 		outputs: map[string][]byte{
 			"ip -6 addr show dev sit-6in4": []byte("50: sit-6in4: <UP> mtu 1472\n    inet6 2001:470::2/64 scope global\n"),
@@ -411,8 +411,8 @@ func TestRepairAddressesReplacesDadfailedAddress(t *testing.T) {
 	cfg.LAN.Networks = []config.NetworkConfig{
 		{Interface: "br0", Prefix: "2001:470:1f0e::/64"},
 	}
-	if err := backend.RepairAddresses(RepairInput{Config: cfg}); err != nil {
-		t.Fatalf("RepairAddresses() error: %v", err)
+	if err := backend.Repair(RepairInput{Config: cfg}); err != nil {
+		t.Fatalf("Repair() error: %v", err)
 	}
 	if !containsCommand(runner.calls, "ip -6 addr del 2001:470:1f0e::1/64 dev br0") {
 		t.Fatalf("expected dadfailed addr del on br0, calls = %v", runner.calls)
@@ -627,4 +627,81 @@ func containsCommand(calls []string, expected string) bool {
 		}
 	}
 	return false
+}
+
+func firewallObserveConfig(enabled bool) *config.Config {
+	cfg := config.Defaults()
+	cfg.Tunnel.Enabled = enabled
+	cfg.Tunnel.LocalIPv6 = "2001:470::2/64"
+	return cfg
+}
+
+func TestObserveReportsMissingFirewallJump(t *testing.T) {
+	runner := &fakeCommandRunner{
+		outputs: map[string][]byte{
+			"ip -6 addr show dev sit-6in4": []byte("50: sit-6in4: <UP> mtu 1472\n    inet6 2001:470::2/64 scope global\n"),
+		},
+		errors: map[string]error{
+			"ip6tables -w 5 -t filter -C INPUT -j IPV6TUNNEL_INPUT6": fmt.Errorf("exit status 1"),
+		},
+	}
+	backend := NewSystemBackendWithRunner(runner)
+	observation, err := backend.Observe(ObserveInput{Config: firewallObserveConfig(true)})
+	if err != nil {
+		t.Fatalf("Observe() error: %v", err)
+	}
+	want := []string{"ip6tables filter INPUT -j IPV6TUNNEL_INPUT6"}
+	if fmt.Sprint(observation.MissingFirewallJumps) != fmt.Sprint(want) {
+		t.Fatalf("MissingFirewallJumps = %v, want %v", observation.MissingFirewallJumps, want)
+	}
+}
+
+func TestObserveReportsNoFirewallJumpWhenPresentOrTunnelDisabled(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		runner := &fakeCommandRunner{
+			outputs: map[string][]byte{
+				"ip -6 addr show dev sit-6in4": []byte("50: sit-6in4: <UP> mtu 1472\n    inet6 2001:470::2/64 scope global\n"),
+			},
+		}
+		if !enabled {
+			runner.errors = map[string]error{
+				"ip6tables -w 5 -t filter -C INPUT -j IPV6TUNNEL_INPUT6":   fmt.Errorf("exit status 1"),
+				"ip6tables -w 5 -t filter -C FORWARD -j IPV6TUNNEL_FORWARD": fmt.Errorf("exit status 1"),
+			}
+		}
+		backend := NewSystemBackendWithRunner(runner)
+		observation, err := backend.Observe(ObserveInput{Config: firewallObserveConfig(enabled)})
+		if err != nil {
+			t.Fatalf("Observe() error: %v", err)
+		}
+		if len(observation.MissingFirewallJumps) != 0 {
+			t.Fatalf("enabled=%v: MissingFirewallJumps = %v, want none", enabled, observation.MissingFirewallJumps)
+		}
+	}
+}
+
+func TestRepairReinstallsOnlyChainsWithMissingJump(t *testing.T) {
+	runner := &fakeCommandRunner{
+		outputs: map[string][]byte{
+			"ip -6 addr show dev sit-6in4": []byte("50: sit-6in4: <UP> mtu 1472\n    inet6 2001:470::2/64 scope global\n"),
+		},
+		errors: map[string]error{
+			"ip6tables -w 5 -t filter -C FORWARD -j IPV6TUNNEL_FORWARD": fmt.Errorf("exit status 1"),
+		},
+	}
+	backend := NewSystemBackendWithRunner(runner)
+	if err := backend.Repair(RepairInput{Config: firewallObserveConfig(true)}); err != nil {
+		t.Fatalf("Repair() error: %v", err)
+	}
+	for _, want := range []string{
+		"ip6tables -w 5 -t filter -A IPV6TUNNEL_FORWARD -i sit-6in4 -m state --state NEW -j DROP",
+		"ip6tables -w 5 -t filter -I FORWARD -j IPV6TUNNEL_FORWARD",
+	} {
+		if !containsCommand(runner.calls, want) {
+			t.Fatalf("expected %q, calls = %v", want, runner.calls)
+		}
+	}
+	if containsCommand(runner.calls, "ip6tables -w 5 -t filter -F IPV6TUNNEL_INPUT6") {
+		t.Fatalf("repair flushed a chain whose jump was present, calls = %v", runner.calls)
+	}
 }

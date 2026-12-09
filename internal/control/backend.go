@@ -35,7 +35,7 @@ type Backend interface {
 	Reconcile(input ReconcileInput) error
 	Observe(input ObserveInput) (*Observation, error)
 	Probe(target string) (ProbeResult, error)
-	RepairAddresses(input RepairInput) error
+	Repair(input RepairInput) error
 }
 
 // ReconcileInput describes the desired dataplane state.
@@ -45,8 +45,8 @@ type ReconcileInput struct {
 	Applied     AppliedState
 }
 
-// RepairInput describes a lightweight reconciliation that only ensures
-// managed IPv6 addresses are present, without rebuilding the tunnel.
+// RepairInput describes a lightweight reconciliation that only restores missing
+// block-chain jumps and managed IPv6 addresses, without rebuilding the tunnel.
 type RepairInput struct {
 	Config *config.Config
 }
@@ -62,6 +62,7 @@ type Observation struct {
 	TunnelUp             bool
 	WANIPv4              string
 	MissingIPv6Addresses []string
+	MissingFirewallJumps []string
 }
 
 // ProbeResult holds the result of an IPv6 health probe.
@@ -209,6 +210,25 @@ func (b *SystemBackend) installFirewall(wanInterface string) error {
 	return nil
 }
 
+func (c firewallChain) String() string {
+	return fmt.Sprintf("%s %s %s -j %s", c.binary, c.table, c.parent, c.name)
+}
+
+// blockChainsWithoutJump lists the block chains no longer reached from their parent chain,
+// for example after the router reloaded its own firewall.
+func (b *SystemBackend) blockChainsWithoutJump(cfg *config.Config) []firewallChain {
+	if cfg == nil || !cfg.Tunnel.Enabled {
+		return nil
+	}
+	var missing []firewallChain
+	for _, chain := range firewallChains(cfg.Server.WANInterface) {
+		if chain.blocks && b.xtables(chain.binary, "-t", chain.table, "-C", chain.parent, "-j", chain.name) != nil {
+			missing = append(missing, chain)
+		}
+	}
+	return missing
+}
+
 func (b *SystemBackend) installChain(chain firewallChain) error {
 	// Fails when the chain survived teardown; -F below empties it either way.
 	_ = b.xtables(chain.binary, "-t", chain.table, "-N", chain.name)
@@ -264,11 +284,17 @@ func (b *SystemBackend) ensureLANInterfaceReady(interfaceName string) error {
 	return nil
 }
 
-// RepairAddresses ensures all managed IPv6 addresses are present without rebuilding
-// the tunnel, touching firewall rules, or bouncing LAN interfaces.
-func (b *SystemBackend) RepairAddresses(input RepairInput) error {
+// Repair reinstalls block chains whose jump is gone and ensures all managed IPv6 addresses
+// are present, without rebuilding the tunnel or bouncing LAN interfaces.
+func (b *SystemBackend) Repair(input RepairInput) error {
 	if input.Config == nil || !input.Config.Tunnel.Enabled {
 		return nil
+	}
+	// Nothing jumps to these chains, so flushing and refilling them opens no gap.
+	for _, chain := range b.blockChainsWithoutJump(input.Config) {
+		if err := b.installChain(chain); err != nil {
+			return err
+		}
 	}
 	if err := b.ensureIPv6AddressPresent(tunnel.InterfaceName, input.Config.Tunnel.LocalIPv6); err != nil {
 		return err
@@ -323,6 +349,9 @@ func (b *SystemBackend) Observe(input ObserveInput) (*Observation, error) {
 		return observation, err
 	}
 	observation.MissingIPv6Addresses = missingAddresses
+	for _, chain := range b.blockChainsWithoutJump(input.Config) {
+		observation.MissingFirewallJumps = append(observation.MissingFirewallJumps, chain.String())
+	}
 	return observation, nil
 }
 

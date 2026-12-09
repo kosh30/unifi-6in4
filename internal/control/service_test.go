@@ -40,10 +40,11 @@ func (f *fakeBackend) Probe(target string) (ProbeResult, error) {
 	return f.probeResult, f.probeErr
 }
 
-func (f *fakeBackend) RepairAddresses(input RepairInput) error {
+func (f *fakeBackend) Repair(input RepairInput) error {
 	f.repairCalls = append(f.repairCalls, input)
 	if f.repairErr == nil {
 		f.observation.MissingIPv6Addresses = nil
+		f.observation.MissingFirewallJumps = nil
 	}
 	return f.repairErr
 }
@@ -644,5 +645,63 @@ func TestAdvertisedNetworksKeepsOnlyNetworksOfEnabledValidConfig(t *testing.T) {
 	cfg.Tunnel.Enabled = false
 	if got, _ := advertisedNetworks(cfg, nil); got != nil {
 		t.Fatalf("advertisedNetworks(tunnel down) = %v, want nil", got)
+	}
+}
+
+func TestServiceHealthRepairsMissingFirewallJump(t *testing.T) {
+	dir := t.TempDir()
+	configPath := dir + "/config.json"
+	statePath := dir + "/state.json"
+	cfg := config.Defaults()
+	cfg.Tunnel.Enabled = true
+	cfg.Tunnel.RemoteEndpoint = "216.66.88.98"
+	cfg.Tunnel.LocalIPv6 = "2001:470::2/64"
+	cfg.Health.Enabled = true
+	cfg.Health.AutoRestart = false
+	if err := config.Save(configPath, cfg); err != nil {
+		t.Fatalf("Save() error: %v", err)
+	}
+	backend := &fakeBackend{
+		observation: Observation{
+			TunnelUp:             true,
+			WANIPv4:              "78.36.199.233",
+			MissingFirewallJumps: []string{"ip6tables filter INPUT -j IPV6TUNNEL_INPUT6"},
+		},
+		probeResult: ProbeResult{PingOK: true, PingMs: 42},
+	}
+	service, err := NewService(ServiceParams{
+		ConfigPath: configPath,
+		StatePath:  statePath,
+		Backend:    backend,
+	})
+	if err != nil {
+		t.Fatalf("NewService() error: %v", err)
+	}
+	defer service.Stop()
+	status, err := service.runHealthCheck(true)
+	if err != nil {
+		t.Fatalf("runHealthCheck() error: %v", err)
+	}
+	expectedReason := "firewall jump missing: ip6tables filter INPUT -j IPV6TUNNEL_INPUT6"
+	if status.ReconcileState != "degraded" || !containsString(status.DegradedReasons, expectedReason) {
+		t.Fatalf("status = %q %v, want degraded with %q", status.ReconcileState, status.DegradedReasons, expectedReason)
+	}
+	if len(backend.repairCalls) != 0 {
+		t.Fatalf("repairCalls = %d with auto-restart off, want 0", len(backend.repairCalls))
+	}
+
+	service.mu.Lock()
+	service.config.Health.AutoRestart = true
+	service.mu.Unlock()
+	baselineReconcile := len(backend.reconcileCalls)
+	status, err = service.runHealthCheck(true)
+	if err != nil {
+		t.Fatalf("runHealthCheck() error: %v", err)
+	}
+	if len(backend.repairCalls) != 1 || len(backend.reconcileCalls) != baselineReconcile {
+		t.Fatalf("repairCalls = %d, reconcile delta = %d, want 1 and 0", len(backend.repairCalls), len(backend.reconcileCalls)-baselineReconcile)
+	}
+	if status.ReconcileState != "ready" || containsString(status.DegradedReasons, expectedReason) {
+		t.Fatalf("status after repair = %q %v, want ready without %q", status.ReconcileState, status.DegradedReasons, expectedReason)
 	}
 }

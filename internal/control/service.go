@@ -15,7 +15,10 @@ import (
 	"github.com/eagle23/unifi-tunnel-4to6/internal/tunnel"
 )
 
-const managedIPv6AddressMissingReasonPrefix = "managed IPv6 address missing: "
+const (
+	managedIPv6AddressMissingReasonPrefix = "managed IPv6 address missing: "
+	firewallJumpMissingReasonPrefix       = "firewall jump missing: "
+)
 
 // ServiceParams holds construction parameters for the control service.
 type ServiceParams struct {
@@ -243,7 +246,7 @@ func (s *Service) runHealthCheck(allowAutoRestart bool) (*tunnel.Status, error) 
 	if !probeTime.IsZero() {
 		s.state.LastPingAt = probeTime
 	}
-	s.replaceManagedIPv6AddressReasonsLocked(managedIPv6AddressReasons(observation))
+	s.replaceDriftReasonsLocked(driftReasons(observation))
 	appendErrorReason(&s.state.DegradedReasons, observeErr)
 	if cfg.Health.Enabled {
 		if result.PingOK {
@@ -252,7 +255,7 @@ func (s *Service) runHealthCheck(allowAutoRestart bool) (*tunnel.Status, error) 
 			s.state.DegradedReasons = append(s.state.DegradedReasons, tunnel.ReasonHealthProbeFailed)
 		}
 	}
-	if observeErr != nil || hasMissingManagedIPv6Addresses(observation) {
+	if observeErr != nil || hasDrift(observation) {
 		s.state.ReconcileState = tunnel.ReconcileDegraded
 	}
 	s.state.LastError = firstReason(s.state.DegradedReasons)
@@ -263,7 +266,7 @@ func (s *Service) runHealthCheck(allowAutoRestart bool) (*tunnel.Status, error) 
 	status := s.state.CloneStatus()
 	s.mu.Unlock()
 	shouldRecoverFailedProbe := cfg.Health.Enabled && !result.PingOK
-	shouldRecoverMissingAddress := hasMissingManagedIPv6Addresses(observation)
+	shouldRepairDrift := hasDrift(observation)
 	if allowAutoRestart && cfg.Health.AutoRestart && cfg.Tunnel.Enabled && len(validationReasons) == 0 {
 		if shouldRecoverFailedProbe {
 			slog.Warn("health probe failed, triggering full reconcile",
@@ -275,11 +278,12 @@ func (s *Service) runHealthCheck(allowAutoRestart bool) (*tunnel.Status, error) 
 			}
 			return s.Status()
 		}
-		if shouldRecoverMissingAddress {
-			slog.Info("managed IPv6 addresses missing, running lightweight repair",
-				"missing", observation.MissingIPv6Addresses,
+		if shouldRepairDrift {
+			slog.Info("managed state drifted, running lightweight repair",
+				"missing_addresses", observation.MissingIPv6Addresses,
+				"missing_firewall_jumps", observation.MissingFirewallJumps,
 			)
-			if repairErr := s.repairManagedAddresses(); repairErr != nil {
+			if repairErr := s.repairDrift(); repairErr != nil {
 				slog.Error("repair failed, falling back to full reconcile", "error", repairErr)
 				if err := s.reconcile(true); err != nil {
 					return nil, err
@@ -291,7 +295,7 @@ func (s *Service) runHealthCheck(allowAutoRestart bool) (*tunnel.Status, error) 
 	return status, nil
 }
 
-func (s *Service) repairManagedAddresses() error {
+func (s *Service) repairDrift() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cfg := s.config.Clone()
@@ -299,7 +303,7 @@ func (s *Service) repairManagedAddresses() error {
 		return nil
 	}
 	startedAt := time.Now()
-	repairErr := s.backend.RepairAddresses(RepairInput{Config: cfg})
+	repairErr := s.backend.Repair(RepairInput{Config: cfg})
 	slog.Info("repair completed",
 		"duration_ms", time.Since(startedAt).Milliseconds(),
 		"error", repairErr,
@@ -308,14 +312,14 @@ func (s *Service) repairManagedAddresses() error {
 	if observation == nil {
 		observation = &Observation{}
 	}
-	s.replaceManagedIPv6AddressReasonsLocked(managedIPv6AddressReasons(observation))
+	s.replaceDriftReasonsLocked(driftReasons(observation))
 	if repairErr != nil {
 		appendErrorReason(&s.state.DegradedReasons, repairErr)
 	}
 	if observeErr != nil {
 		appendErrorReason(&s.state.DegradedReasons, observeErr)
 	}
-	if repairErr == nil && observeErr == nil && !hasMissingManagedIPv6Addresses(observation) {
+	if repairErr == nil && observeErr == nil && !hasDrift(observation) {
 		if observation.TunnelUp && len(s.state.DegradedReasons) == 0 {
 			s.state.ReconcileState = tunnel.ReconcileReady
 		}
@@ -399,7 +403,7 @@ func (s *Service) reconcileLocked(force bool) error {
 		s.state.LastPingAt = probeTime
 	}
 	s.state.DegradedReasons = validationReasons
-	appendManagedIPv6AddressReasons(&s.state.DegradedReasons, observation)
+	appendDriftReasons(&s.state.DegradedReasons, observation)
 	appendErrorReason(&s.state.DegradedReasons, backendErr)
 	appendErrorReason(&s.state.DegradedReasons, advertiserErr)
 	appendErrorReason(&s.state.DegradedReasons, observeErr)
@@ -424,7 +428,7 @@ func (s *Service) reconcileLocked(force bool) error {
 		s.state.Applied = emptyAppliedState()
 	case len(validationReasons) > 0:
 		s.state.ReconcileState = tunnel.ReconcileDegraded
-	case backendErr != nil || advertiserErr != nil || observeErr != nil || hasMissingManagedIPv6Addresses(observation):
+	case backendErr != nil || advertiserErr != nil || observeErr != nil || hasDrift(observation):
 		s.state.ReconcileState = tunnel.ReconcileDegraded
 		s.state.Applied = buildAppliedState(cfg)
 	case observation.TunnelUp:
@@ -538,27 +542,31 @@ func buildObserveInput(cfg *config.Config, validationReasons []string) ObserveIn
 	return input
 }
 
-func appendManagedIPv6AddressReasons(reasons *[]string, observation *Observation) {
-	for _, reason := range managedIPv6AddressReasons(observation) {
+func appendDriftReasons(reasons *[]string, observation *Observation) {
+	for _, reason := range driftReasons(observation) {
 		if !containsString(*reasons, reason) {
 			*reasons = append(*reasons, reason)
 		}
 	}
 }
 
-func managedIPv6AddressReasons(observation *Observation) []string {
-	if observation == nil || len(observation.MissingIPv6Addresses) == 0 {
-		return []string{}
+// driftReasons turns managed state that went missing behind the daemon's back into degraded reasons.
+func driftReasons(observation *Observation) []string {
+	reasons := []string{}
+	if observation == nil {
+		return reasons
 	}
-	reasons := make([]string, 0, len(observation.MissingIPv6Addresses))
 	for _, address := range observation.MissingIPv6Addresses {
 		reasons = append(reasons, managedIPv6AddressMissingReasonPrefix+address)
+	}
+	for _, jump := range observation.MissingFirewallJumps {
+		reasons = append(reasons, firewallJumpMissingReasonPrefix+jump)
 	}
 	return reasons
 }
 
-func hasMissingManagedIPv6Addresses(observation *Observation) bool {
-	return observation != nil && len(observation.MissingIPv6Addresses) > 0
+func hasDrift(observation *Observation) bool {
+	return len(driftReasons(observation)) > 0
 }
 
 func deriveRouterDNSServers(networks []config.NetworkConfig) ([]netip.Addr, error) {
@@ -599,10 +607,10 @@ func (s *Service) removeDegradedReasonLocked(reason string) {
 	s.state.DegradedReasons = filtered
 }
 
-func (s *Service) replaceManagedIPv6AddressReasonsLocked(reasons []string) {
+func (s *Service) replaceDriftReasonsLocked(reasons []string) {
 	filtered := make([]string, 0, len(s.state.DegradedReasons)+len(reasons))
 	for _, currentReason := range s.state.DegradedReasons {
-		if strings.HasPrefix(currentReason, managedIPv6AddressMissingReasonPrefix) {
+		if strings.HasPrefix(currentReason, managedIPv6AddressMissingReasonPrefix) || strings.HasPrefix(currentReason, firewallJumpMissingReasonPrefix) {
 			continue
 		}
 		filtered = append(filtered, currentReason)
