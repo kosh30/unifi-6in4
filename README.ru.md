@@ -73,7 +73,8 @@ Daemon стартует в режиме `serve` и делает три вещи:
 - `prefix::1/64` на LAN bridge-интерфейсе;
 - Router Advertisement для SLAAC;
 - если `lan.dns` пустой, через RA рекламируется LAN IPv6 самого роутера, например `prefix::1`;
-- TCP MSS clamp для IPv6 TCP.
+- TCP MSS clamp для IPv6 TCP;
+- новые входящие соединения из туннеля к самому роутеру отбрасываются (ICMPv6 проходит), поэтому UI, SSH или VPN-сервер UniFi недоступны через публичные IPv6-адреса туннеля.
 
 ### Поведение MTU
 

@@ -73,7 +73,8 @@ On a healthy config the daemon ensures:
 - LAN bridge interfaces get `prefix::1/64`;
 - RA is sent for SLAAC;
 - if `lan.dns` is empty, RA advertises the router LAN IPv6 address such as `prefix::1` as RDNSS;
-- TCP MSS is clamped on forwarded IPv6 TCP traffic.
+- TCP MSS is clamped on forwarded IPv6 TCP traffic;
+- new inbound connections from the tunnel to the router itself are dropped (ICMPv6 still passes), so the UI, SSH, or a UniFi VPN server cannot be reached through the tunnel's public IPv6 addresses.
 
 ### MTU behavior
 

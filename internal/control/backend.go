@@ -17,6 +17,7 @@ import (
 const (
 	iptablesChainInput   = "IPV6TUNNEL_INPUT"
 	iptablesChainForward = "IPV6TUNNEL_FORWARD"
+	ip6tablesChainInput  = "IPV6TUNNEL_INPUT6"
 	iptablesChainMSS     = "IPV6TUNNEL_MSS"
 )
 
@@ -172,6 +173,14 @@ func (b *SystemBackend) Reconcile(input ReconcileInput) error {
 	b.runBestEffort("ip6tables", "-A", iptablesChainForward, "-o", tunnel.InterfaceName, "-j", "ACCEPT")
 	b.runBestEffort("ip6tables", "-A", iptablesChainForward, "-i", tunnel.InterfaceName, "-m", "state", "--state", "NEW", "-j", "DROP")
 	b.ensureJump("ip6tables", "FORWARD", iptablesChainForward)
+	// IPv6: keep the router itself (web UI, SSH) closed to new connections from the
+	// internet over the tunnel; the daemon listens on all addresses and UniFi's own
+	// rules may not cover sit-6in4. ICMPv6 falls through to the existing rules.
+	b.runBestEffort("ip6tables", "-N", ip6tablesChainInput)
+	b.runBestEffort("ip6tables", "-F", ip6tablesChainInput)
+	b.runBestEffort("ip6tables", "-A", ip6tablesChainInput, "-i", tunnel.InterfaceName, "-p", "ipv6-icmp", "-j", "RETURN")
+	b.runBestEffort("ip6tables", "-A", ip6tablesChainInput, "-i", tunnel.InterfaceName, "-m", "state", "--state", "NEW", "-j", "DROP")
+	b.ensureJump("ip6tables", "INPUT", ip6tablesChainInput)
 	// TCP MSS clamping — prevents broken sites due to PMTUD failures
 	b.runBestEffort("ip6tables", "-t", "mangle", "-N", iptablesChainMSS)
 	b.runBestEffort("ip6tables", "-t", "mangle", "-F", iptablesChainMSS)
@@ -316,6 +325,9 @@ func (b *SystemBackend) teardown(applied AppliedState) {
 	b.removeJump("ip6tables", "FORWARD", iptablesChainForward)
 	b.runBestEffort("ip6tables", "-F", iptablesChainForward)
 	b.runBestEffort("ip6tables", "-X", iptablesChainForward)
+	b.removeJump("ip6tables", "INPUT", ip6tablesChainInput)
+	b.runBestEffort("ip6tables", "-F", ip6tablesChainInput)
+	b.runBestEffort("ip6tables", "-X", ip6tablesChainInput)
 	b.removeJumpTable("ip6tables", "mangle", "FORWARD", iptablesChainMSS)
 	b.runBestEffort("ip6tables", "-t", "mangle", "-F", iptablesChainMSS)
 	b.runBestEffort("ip6tables", "-t", "mangle", "-X", iptablesChainMSS)

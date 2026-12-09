@@ -485,6 +485,37 @@ func TestFindIPv6PrefixStateDistinguishesHealthAndFlags(t *testing.T) {
 	}
 }
 
+func TestReconcileBlocksNewInboundConnectionsFromTunnel(t *testing.T) {
+	runner := &fakeCommandRunner{
+		outputs: map[string][]byte{
+			"ip -4 addr show ppp0": []byte("40: ppp0    inet 78.36.199.233/32 scope global ppp0\n"),
+			"ip link show ppp0":    []byte("40: ppp0: <POINTOPOINT,MULTICAST,NOARP,UP,LOWER_UP> mtu 1492 qdisc fq_codel state UNKNOWN mode DEFAULT group default qlen 1000\n"),
+		},
+		errors: map[string]error{
+			"ip6tables -C INPUT -j IPV6TUNNEL_INPUT6": fmt.Errorf("no such rule"),
+		},
+	}
+	backend := NewSystemBackendWithRunner(runner)
+	cfg := config.Defaults()
+	cfg.Tunnel.Enabled = true
+	cfg.Tunnel.RemoteEndpoint = "216.66.80.90"
+	cfg.Tunnel.LocalIPv6 = "2001:470:27:103d::2/64"
+	if err := backend.Reconcile(ReconcileInput{Config: cfg, ConfigValid: true}); err != nil {
+		t.Fatalf("Reconcile() error: %v", err)
+	}
+	for _, want := range []string{
+		"ip6tables -D INPUT -j IPV6TUNNEL_INPUT6",
+		"ip6tables -X IPV6TUNNEL_INPUT6",
+		"ip6tables -A IPV6TUNNEL_INPUT6 -i sit-6in4 -p ipv6-icmp -j RETURN",
+		"ip6tables -A IPV6TUNNEL_INPUT6 -i sit-6in4 -m state --state NEW -j DROP",
+		"ip6tables -I INPUT -j IPV6TUNNEL_INPUT6",
+	} {
+		if !containsCommand(runner.calls, want) {
+			t.Fatalf("missing %q, calls = %v", want, runner.calls)
+		}
+	}
+}
+
 func containsCommand(calls []string, expected string) bool {
 	for _, call := range calls {
 		if call == expected {
