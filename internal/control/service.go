@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,16 @@ const (
 	managedIPv6AddressMissingReasonPrefix = "managed IPv6 address missing: "
 	firewallJumpMissingReasonPrefix       = "firewall jump missing: "
 )
+
+// advertiser is a running Router Advertisement sender.
+type advertiser interface {
+	Stop(keep []ra.NetworkEntry)
+}
+
+// newAdvertiser starts a sender; tests replace it because a real one needs the LAN interfaces.
+var newAdvertiser = func(cfg ra.AdvertiserConfig) (advertiser, error) {
+	return ra.NewAdvertiser(cfg)
+}
 
 // ServiceParams holds construction parameters for the control service.
 type ServiceParams struct {
@@ -36,7 +47,7 @@ type Service struct {
 	document   *config.Document
 	config     *config.Config
 	state      *StateDocument
-	advertiser *ra.Advertiser
+	advertiser advertiser
 	stopCh     chan struct{}
 	stopOnce   sync.Once
 	wg         sync.WaitGroup
@@ -464,16 +475,25 @@ func (s *Service) reconcileLocked(force bool) error {
 }
 
 func (s *Service) rollbackConfigUpdateLocked(previousDocument *config.Document, previousConfig *config.Config, previousState *StateDocument, updateErr error) error {
-	s.document = previousDocument.Clone()
-	s.config = previousConfig.Clone()
-	s.state = previousState.Clone()
+	// The failed attempt may already have added its LAN addresses. Keep them in the applied state so
+	// the rollback's teardown, or the next retry if the rollback fails too, removes them.
+	attempted := s.state.Applied.Networks
+	restore := func() {
+		s.document = previousDocument.Clone()
+		s.config = previousConfig.Clone()
+		s.state = previousState.Clone()
+		for _, network := range attempted {
+			if !slices.Contains(s.state.Applied.Networks, network) {
+				s.state.Applied.Networks = append(s.state.Applied.Networks, network)
+			}
+		}
+	}
+	restore()
 	rollbackErr := s.reconcileLocked(true)
 	if rollbackErr == nil {
 		return updateErr
 	}
-	s.document = previousDocument.Clone()
-	s.config = previousConfig.Clone()
-	s.state = previousState.Clone()
+	restore()
 	if err := SaveState(s.statePath, s.state); err != nil {
 		return fmt.Errorf("%w; rollback failed: %v; restore state failed: %v", updateErr, rollbackErr, err)
 	}
@@ -485,7 +505,7 @@ func (s *Service) startAdvertiserLocked(cfg *config.Config, networks []ra.Networ
 	if err != nil {
 		return err
 	}
-	advertiser, err := ra.NewAdvertiser(ra.AdvertiserConfig{
+	started, err := newAdvertiser(ra.AdvertiserConfig{
 		Networks:  networks,
 		DNS:       dnsServers,
 		Interval:  10 * time.Second,
@@ -494,7 +514,7 @@ func (s *Service) startAdvertiserLocked(cfg *config.Config, networks []ra.Networ
 	if err != nil {
 		return err
 	}
-	s.advertiser = advertiser
+	s.advertiser = started
 	return nil
 }
 

@@ -2,12 +2,16 @@ package control
 
 import (
 	"errors"
+	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/eagle23/unifi-tunnel-4to6/internal/config"
+	"github.com/eagle23/unifi-tunnel-4to6/internal/ra"
+	"github.com/eagle23/unifi-tunnel-4to6/internal/tunnel"
 )
 
 type fakeBackend struct {
@@ -703,5 +707,89 @@ func TestServiceHealthRepairsMissingFirewallJump(t *testing.T) {
 	}
 	if status.ReconcileState != "ready" || containsString(status.DegradedReasons, expectedReason) {
 		t.Fatalf("status after repair = %q %v, want ready without %q", status.ReconcileState, status.DegradedReasons, expectedReason)
+	}
+}
+
+type advertiserLog struct {
+	started []ra.AdvertiserConfig
+	stopped [][]ra.NetworkEntry
+}
+
+type fakeAdvertiser struct{ log *advertiserLog }
+
+func (f fakeAdvertiser) Stop(keep []ra.NetworkEntry) { f.log.stopped = append(f.log.stopped, keep) }
+
+// stubAdvertisers swaps the RA sender for a fake for the duration of the test.
+func stubAdvertisers(t *testing.T) *advertiserLog {
+	t.Helper()
+	log := &advertiserLog{}
+	original := newAdvertiser
+	newAdvertiser = func(cfg ra.AdvertiserConfig) (advertiser, error) {
+		log.started = append(log.started, cfg)
+		return fakeAdvertiser{log: log}, nil
+	}
+	t.Cleanup(func() { newAdvertiser = original })
+	return log
+}
+
+func TestServiceRollbackTearsDownAddressesOfFailedUpdate(t *testing.T) {
+	stubAdvertisers(t)
+	dir := t.TempDir()
+	configPath := dir + "/config.json"
+	statePath := dir + "/state.json"
+	cfg := config.Defaults()
+	cfg.Tunnel.Enabled = true
+	cfg.Tunnel.RemoteEndpoint = "216.66.88.98"
+	cfg.Tunnel.LocalIPv6 = "2001:470::2/64"
+	cfg.LAN.Enabled = true
+	cfg.LAN.Networks = []config.NetworkConfig{{Interface: "br0", Prefix: "2001:470:1f0e:a::/64"}}
+	cfg.Health.Enabled = false
+	if err := config.Save(configPath, cfg); err != nil {
+		t.Fatalf("Save() error: %v", err)
+	}
+	backend := &fakeBackend{
+		observation: Observation{TunnelUp: true},
+		// initial reconcile succeeds, the update fails after adding its address, the rollback succeeds
+		reconcileErrs: []error{nil, errors.New("default route boom"), nil},
+	}
+	service, err := NewService(ServiceParams{ConfigPath: configPath, StatePath: statePath, Backend: backend})
+	if err != nil {
+		t.Fatalf("NewService() error: %v", err)
+	}
+	defer service.Stop()
+	if err := service.reconcile(true); err != nil {
+		t.Fatalf("reconcile() error: %v", err)
+	}
+	service.mu.Lock()
+	appliedBefore := fmt.Sprint(service.state.Applied)
+	service.mu.Unlock()
+
+	next := service.GetConfigDocument().Clone()
+	for i := range next.Profiles {
+		if next.Profiles[i].ID == next.ActiveProfileID {
+			next.Profiles[i].Config.LAN.Networks[0].Prefix = "2001:470:1f0e:b::/64"
+		}
+	}
+	if err := service.UpdateConfigDocument(next); err == nil {
+		t.Fatal("UpdateConfigDocument() error = nil, want reconcile error")
+	}
+
+	if len(backend.reconcileCalls) != 3 {
+		t.Fatalf("reconcile calls = %d, want 3", len(backend.reconcileCalls))
+	}
+	rollbackTeardown := backend.reconcileCalls[2].Applied.Networks
+	for _, prefix := range []string{"2001:470:1f0e:a::/64", "2001:470:1f0e:b::/64"} {
+		if !slices.Contains(rollbackTeardown, tunnel.NetworkStatus{Interface: "br0", Prefix: prefix}) {
+			t.Fatalf("rollback teardown networks = %v, want %s on br0", rollbackTeardown, prefix)
+		}
+	}
+	if got := service.GetConfig().LAN.Networks[0].Prefix; got != "2001:470:1f0e:a::/64" {
+		t.Fatalf("config prefix after rollback = %q, want the old one", got)
+	}
+	service.mu.Lock()
+	appliedAfter := fmt.Sprint(service.state.Applied)
+	service.mu.Unlock()
+	if appliedAfter != appliedBefore {
+		t.Fatalf("applied state after rollback = %s, want %s", appliedAfter, appliedBefore)
 	}
 }
