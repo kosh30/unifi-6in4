@@ -86,7 +86,7 @@ func (s *Service) Stop() {
 		close(s.stopCh)
 	})
 	s.mu.Lock()
-	s.stopAdvertiserLocked()
+	s.stopAdvertiserLocked(nil)
 	s.mu.Unlock()
 	s.wg.Wait()
 }
@@ -378,16 +378,16 @@ func (s *Service) reconcileLocked(force bool) error {
 	}
 	s.state.ConfigValid = len(validationReasons) == 0
 	s.state.ReconcileState = tunnel.ReconcileReconciling
-	s.stopAdvertiserLocked()
+	advertised, advertiserErr := advertisedNetworks(cfg, validationReasons)
+	s.stopAdvertiserLocked(advertised)
 	backendErr := s.backend.Reconcile(ReconcileInput{
 		Config:      cfg,
 		ConfigValid: len(validationReasons) == 0,
 		Force:       force,
 		Applied:     previousApplied,
 	})
-	advertiserErr := error(nil)
-	if backendErr == nil && len(validationReasons) == 0 && cfg.Tunnel.Enabled && cfg.LAN.Enabled && len(cfg.LAN.Networks) > 0 {
-		advertiserErr = s.startAdvertiserLocked(cfg)
+	if backendErr == nil && advertiserErr == nil && len(advertised) > 0 {
+		advertiserErr = s.startAdvertiserLocked(cfg, advertised)
 	}
 	observation, observeErr := s.backend.Observe(buildObserveInput(cfg, validationReasons))
 	if observation == nil {
@@ -493,18 +493,7 @@ func (s *Service) rollbackConfigUpdateLocked(previousDocument *config.Document, 
 	return fmt.Errorf("%w; rollback failed: %v", updateErr, rollbackErr)
 }
 
-func (s *Service) startAdvertiserLocked(cfg *config.Config) error {
-	networks := make([]ra.NetworkEntry, 0, len(cfg.LAN.Networks))
-	for _, network := range cfg.LAN.Networks {
-		prefix, err := netip.ParsePrefix(network.Prefix)
-		if err != nil {
-			return fmt.Errorf("parse RA prefix %q: %w", network.Prefix, err)
-		}
-		networks = append(networks, ra.NetworkEntry{
-			Interface: network.Interface,
-			Prefix:    prefix,
-		})
-	}
+func (s *Service) startAdvertiserLocked(cfg *config.Config, networks []ra.NetworkEntry) error {
 	dnsServers, err := resolveRADNSServers(cfg)
 	if err != nil {
 		return err
@@ -520,6 +509,27 @@ func (s *Service) startAdvertiserLocked(cfg *config.Config) error {
 	}
 	s.advertiser = advertiser
 	return nil
+}
+
+// advertisedNetworks returns the networks cfg wants advertised. It decides both
+// which networks the new advertiser announces and which ones the old advertiser
+// withdraws, e.g. after Down or a profile switch to another prefix.
+func advertisedNetworks(cfg *config.Config, validationReasons []string) ([]ra.NetworkEntry, error) {
+	if len(validationReasons) > 0 || !cfg.Tunnel.Enabled || !cfg.LAN.Enabled {
+		return nil, nil
+	}
+	networks := make([]ra.NetworkEntry, 0, len(cfg.LAN.Networks))
+	for _, network := range cfg.LAN.Networks {
+		prefix, err := netip.ParsePrefix(network.Prefix)
+		if err != nil {
+			return nil, fmt.Errorf("parse RA prefix %q: %w", network.Prefix, err)
+		}
+		networks = append(networks, ra.NetworkEntry{
+			Interface: network.Interface,
+			Prefix:    prefix,
+		})
+	}
+	return networks, nil
 }
 
 func resolveRADNSServers(cfg *config.Config) ([]netip.Addr, error) {
@@ -587,11 +597,11 @@ func deriveRouterDNSServers(networks []config.NetworkConfig) ([]netip.Addr, erro
 	return dnsServers, nil
 }
 
-func (s *Service) stopAdvertiserLocked() {
+func (s *Service) stopAdvertiserLocked(keep []ra.NetworkEntry) {
 	if s.advertiser == nil {
 		return
 	}
-	s.advertiser.Stop()
+	s.advertiser.Stop(keep)
 	s.advertiser = nil
 }
 

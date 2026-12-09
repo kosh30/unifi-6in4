@@ -621,3 +621,24 @@ func TestResolveRADNSServersFallsBackToRouterGatewayAddresses(t *testing.T) {
 		}
 	}
 }
+
+func TestAdvertisedNetworksKeepsOnlyNetworksOfEnabledValidConfig(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Tunnel.Enabled = true
+	cfg.LAN.Enabled = true
+	cfg.LAN.Networks = []config.NetworkConfig{{Interface: "br0", Prefix: "2001:db8:1::/64"}}
+	got, err := advertisedNetworks(cfg, nil)
+	if err != nil {
+		t.Fatalf("advertisedNetworks(enabled) error = %v", err)
+	}
+	if len(got) != 1 || got[0].Interface != "br0" || got[0].Prefix != netip.MustParsePrefix("2001:db8:1::/64") {
+		t.Fatalf("advertisedNetworks(enabled) = %v, want br0 2001:db8:1::/64", got)
+	}
+	if got, _ := advertisedNetworks(cfg, []string{"invalid"}); got != nil {
+		t.Fatalf("advertisedNetworks(invalid) = %v, want nil", got)
+	}
+	cfg.Tunnel.Enabled = false
+	if got, _ := advertisedNetworks(cfg, nil); got != nil {
+		t.Fatalf("advertisedNetworks(tunnel down) = %v, want nil", got)
+	}
+}
