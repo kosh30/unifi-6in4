@@ -91,3 +91,38 @@ func TestTailReturnsNilWhenNotInitialized(t *testing.T) {
 		t.Fatalf("Tail() = %v, want nil", lines)
 	}
 }
+
+func TestLogRotatesWhileRunning(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, LogFileName)
+	if err := Init(dir); err != nil {
+		t.Fatalf("Init() error: %v", err)
+	}
+	defer Close()
+	filler := strings.Repeat("x", MaxLogFileBytes)
+	for round := 1; round <= 2; round++ {
+		slog.Info("filler", "round", round, "data", filler)
+		slog.Info("after rotation", "round", round)
+	}
+	current, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile(log) error: %v", err)
+	}
+	if strings.Contains(string(current), "filler") || !strings.Contains(string(current), `"msg":"after rotation","round":2`) {
+		t.Fatalf("current log = %.200q, want only the lines after the last rotation", current)
+	}
+	backup, err := os.ReadFile(path + ".1")
+	if err != nil {
+		t.Fatalf("backup not found: %v", err)
+	}
+	if !strings.Contains(string(backup), `"msg":"filler","round":2`) || strings.Contains(string(backup), `"msg":"filler","round":1`) {
+		t.Fatal("backup should hold the second filler only; the first one must be gone")
+	}
+	if matches, _ := filepath.Glob(path + ".*"); len(matches) != 1 {
+		t.Fatalf("backup files = %v, want exactly one", matches)
+	}
+	lines, err := Tail(1)
+	if err != nil || len(lines) != 1 || !strings.Contains(lines[0], "after rotation") {
+		t.Fatalf("Tail(1) = %v, %v, want the line written after the rotation", lines, err)
+	}
+}

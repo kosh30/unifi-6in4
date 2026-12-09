@@ -22,10 +22,54 @@ const (
 var (
 	mu          sync.Mutex
 	currentPath string
-	currentFile *os.File
+	currentFile *rotatingFile
 )
 
-// Init opens <baseDir>/daemon.log, rotates it if oversized, and installs a JSON
+// rotatingFile moves the log to the single backup once it reaches MaxLogFileBytes, so a
+// daemon that runs for months does not fill /data.
+type rotatingFile struct {
+	path string
+	file *os.File
+	size int64
+}
+
+func openRotatingFile(path string) (*rotatingFile, error) {
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	if err != nil {
+		return nil, err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return &rotatingFile{path: path, file: file, size: info.Size()}, nil
+}
+
+func (r *rotatingFile) Write(p []byte) (int, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	if r.size >= MaxLogFileBytes {
+		// On failure keep writing to the old file: losing log lines is worse than an oversized log.
+		if next, err := r.rotate(); err == nil {
+			_ = r.file.Close()
+			r.file, r.size = next.file, next.size
+		}
+	}
+	n, err := r.file.Write(p)
+	r.size += int64(n)
+	return n, err
+}
+
+func (r *rotatingFile) rotate() (*rotatingFile, error) {
+	if err := moveToBackup(r.path); err != nil {
+		return nil, err
+	}
+	return openRotatingFile(r.path)
+}
+
+// Init opens <baseDir>/daemon.log, rotates it if oversized (and again whenever it
+// reaches MaxLogFileBytes while running), and installs a JSON
 // slog handler that writes to both the file and stderr. Safe to call once at
 // startup. Subsequent callers replace the global logger.
 func Init(baseDir string) error {
@@ -38,12 +82,12 @@ func Init(baseDir string) error {
 	if err := rotateIfLarge(path); err != nil {
 		return fmt.Errorf("rotate log: %w", err)
 	}
-	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	file, err := openRotatingFile(path)
 	if err != nil {
 		return fmt.Errorf("open log file: %w", err)
 	}
 	if currentFile != nil {
-		_ = currentFile.Close()
+		_ = currentFile.file.Close()
 	}
 	currentPath = path
 	currentFile = file
@@ -68,7 +112,7 @@ func Close() error {
 	if currentFile == nil {
 		return nil
 	}
-	err := currentFile.Close()
+	err := currentFile.file.Close()
 	currentFile = nil
 	currentPath = ""
 	return err
@@ -98,6 +142,10 @@ func rotateIfLarge(path string) error {
 	if info.Size() < MaxLogFileBytes {
 		return nil
 	}
+	return moveToBackup(path)
+}
+
+func moveToBackup(path string) error {
 	backup := path + ".1"
 	_ = os.Remove(backup)
 	return os.Rename(path, backup)
