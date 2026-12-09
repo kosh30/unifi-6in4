@@ -154,7 +154,6 @@ func (s *Service) UpdateConfigDocument(document *config.Document) error {
 	currentDocument := s.document.Clone()
 	currentConfig := s.config.Clone()
 	currentState := s.state.Clone()
-	preserveDocumentStartupFields(updatedDocument, currentDocument)
 	if err := updatedDocument.Validate(); err != nil {
 		return err
 	}
@@ -697,12 +696,6 @@ func containsString(values []string, target string) bool {
 		}
 	}
 	return false
-}
-
-func preserveDocumentStartupFields(nextDocument *config.Document, currentDocument *config.Document) {
-	if nextDocument.Server.Port == 0 {
-		nextDocument.Server.Port = currentDocument.Server.Port
-	}
 }
 
 func loadOrCreateConfigDocument(path string) (*config.Document, *config.Config, error) {

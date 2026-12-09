@@ -436,3 +436,27 @@ func TestLegacyAndProfilesDocumentsGetSameDefaults(t *testing.T) {
 		t.Errorf("legacy = %+v\nwant Defaults() = %+v", legacyConfig, config.Defaults())
 	}
 }
+
+func TestParseUpdateDocumentInProfilesFormatKeepsAbsentServerFields(t *testing.T) {
+	current := config.DefaultDocument()
+	current.Server = config.ServerConfig{Port: 9876, WANInterface: "eth8", AuthToken: "secret"}
+	profiles := `"tunnel_enabled": false, "active_profile_id": "default", "profiles": [{"id": "default", "name": "Default", "config": {}}]`
+	tests := []struct {
+		name   string
+		server string
+		want   config.ServerConfig
+	}{
+		{"no server section", ``, config.ServerConfig{Port: 9876, WANInterface: "eth8", AuthToken: "secret"}},
+		{"only port", `, "server": {"port": 9100}`, config.ServerConfig{Port: 9100, WANInterface: "eth8", AuthToken: "secret"}},
+		{"explicit empty token", `, "server": {"auth_token": ""}`, config.ServerConfig{Port: 9876, WANInterface: "eth8", AuthToken: ""}},
+	}
+	for _, tt := range tests {
+		updated, err := config.ParseUpdateDocument([]byte(`{`+profiles+tt.server+`}`), current)
+		if err != nil {
+			t.Fatalf("%s: ParseUpdateDocument() error: %v", tt.name, err)
+		}
+		if updated.Server != tt.want {
+			t.Fatalf("%s: Server = %+v, want %+v", tt.name, updated.Server, tt.want)
+		}
+	}
+}

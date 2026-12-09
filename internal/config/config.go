@@ -43,10 +43,11 @@ type rawTunnelConfig struct {
 	MTU            int    `json:"mtu"`
 }
 
+// rawServerConfig uses pointers so a field absent from an update can keep its current value.
 type rawServerConfig struct {
-	Port         *int   `json:"port"`
-	WANInterface string `json:"wan_interface"`
-	AuthToken    string `json:"auth_token"`
+	Port         *int    `json:"port"`
+	WANInterface *string `json:"wan_interface"`
+	AuthToken    *string `json:"auth_token"`
 }
 
 type rawConfig struct {
@@ -195,7 +196,7 @@ func LoadDocument(path string) (*Document, error) {
 // ParseDocument reads a JSON document into the document model and applies defaults and migration.
 func ParseDocument(data []byte) (*Document, error) {
 	if isProfilesFormat(data) {
-		return parseProfilesDocument(data)
+		return parseProfilesDocument(data, ServerConfig{})
 	}
 	legacyConfig, err := parseLegacyConfig(data)
 	if err != nil {
@@ -206,10 +207,15 @@ func ParseDocument(data []byte) (*Document, error) {
 	return document, nil
 }
 
-// ParseUpdateDocument reads a document intended for PUT /api/config.
+// ParseUpdateDocument reads a document intended for PUT /api/config. Server fields the
+// update leaves out keep their current values.
 func ParseUpdateDocument(data []byte, current *Document) (*Document, error) {
 	if isProfilesFormat(data) {
-		return parseProfilesDocument(data)
+		currentServer := ServerConfig{}
+		if current != nil {
+			currentServer = current.Server
+		}
+		return parseProfilesDocument(data, currentServer)
 	}
 	return parseLegacyUpdateDocument(data, current)
 }
@@ -580,7 +586,8 @@ func parseLegacyConfig(data []byte) (*Config, error) {
 	return cfg, nil
 }
 
-func parseProfilesDocument(data []byte) (*Document, error) {
+// parseProfilesDocument starts the server settings from base and applies only the fields data sets.
+func parseProfilesDocument(data []byte, base ServerConfig) (*Document, error) {
 	document := DefaultDocument()
 	document.StorageFormat = StorageFormatProfiles
 	var raw rawProfileDocument
@@ -593,12 +600,15 @@ func parseProfilesDocument(data []byte) (*Document, error) {
 	if strings.TrimSpace(raw.ActiveProfileID) != "" {
 		document.ActiveProfileID = raw.ActiveProfileID
 	}
-	document.Server = ServerConfig{
-		WANInterface: raw.Server.WANInterface,
-		AuthToken:    raw.Server.AuthToken,
-	}
+	document.Server = base
 	if raw.Server.Port != nil {
 		document.Server.Port = *raw.Server.Port
+	}
+	if raw.Server.WANInterface != nil {
+		document.Server.WANInterface = *raw.Server.WANInterface
+	}
+	if raw.Server.AuthToken != nil {
+		document.Server.AuthToken = *raw.Server.AuthToken
 	}
 	document.Profiles = make([]Profile, 0, len(raw.Profiles))
 	for _, rawProfile := range raw.Profiles {
@@ -666,8 +676,8 @@ func buildRawProfileDocument(document *Document) rawProfileDocument {
 		Profiles:        make([]rawProfile, 0, len(document.Profiles)),
 		Server: rawServerConfig{
 			Port:         intPointer(document.Server.Port),
-			WANInterface: document.Server.WANInterface,
-			AuthToken:    document.Server.AuthToken,
+			WANInterface: &document.Server.WANInterface,
+			AuthToken:    &document.Server.AuthToken,
 		},
 	}
 	for _, profile := range document.Profiles {
