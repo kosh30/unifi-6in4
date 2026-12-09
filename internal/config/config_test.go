@@ -460,3 +460,43 @@ func TestParseUpdateDocumentInProfilesFormatKeepsAbsentServerFields(t *testing.T
 		}
 	}
 }
+
+func TestValidateLANPrefix(t *testing.T) {
+	tests := []struct {
+		prefix string
+		want   string // substring of the reason, empty when the prefix is accepted
+	}{
+		{"2001:470:1f0e:a::1/64", "lan.networks[0].prefix 2001:470:1f0e:a::1/64 has host bits set, use 2001:470:1f0e:a::/64"},
+		{"2001:470:1f0e::/56", "lan.networks[0].prefix 2001:470:1f0e::/56 must be a /64"},
+		{"2001:470:1f0e:a::/64", ""},
+	}
+	for _, tt := range tests {
+		cfg := config.Defaults()
+		cfg.LAN.Enabled = true
+		cfg.LAN.Networks = []config.NetworkConfig{{Interface: "br0", Prefix: tt.prefix}}
+		err := cfg.Validate()
+		if tt.want == "" {
+			if err != nil {
+				t.Fatalf("%s: Validate() error: %v", tt.prefix, err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Fatalf("%s: Validate() error = %v, want it to contain %q", tt.prefix, err, tt.want)
+		}
+	}
+}
+
+func TestDocumentValidateAllowsUnusableLANPrefixInInactiveDraft(t *testing.T) {
+	document := config.DefaultDocument()
+	document.StorageFormat = config.StorageFormatProfiles
+	draft := config.Profile{ID: "draft", Name: "Draft"}
+	draft.Config.LAN = config.LANConfig{Enabled: true, Mode: "slaac", Networks: []config.NetworkConfig{{Interface: "br0", Prefix: "2001:470:1f0e:a::1/64"}}}
+	document.Profiles = append(document.Profiles, draft)
+	if err := document.Validate(); err != nil {
+		t.Fatalf("Validate() error: %v", err)
+	}
+	if !strings.Contains(strings.Join(document.Profiles[1].ValidationErrors, "\n"), "has host bits set") {
+		t.Fatalf("draft ValidationErrors = %v, want the host-bits reason", document.Profiles[1].ValidationErrors)
+	}
+}

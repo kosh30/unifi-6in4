@@ -785,6 +785,13 @@ func validateProfileConfig(cfg ProfileConfig, tunnelEnabled bool) []string {
 			}
 			if !prefix.Addr().Is6() {
 				reasons = append(reasons, fmt.Sprintf("lan.networks[%d].prefix must be IPv6", index))
+				continue
+			}
+			// The RA cannot announce a prefix with host bits, and SLAAC needs exactly /64.
+			if prefix != prefix.Masked() {
+				reasons = append(reasons, fmt.Sprintf("lan.networks[%d].prefix %s has host bits set, use %s", index, network.Prefix, prefix.Masked()))
+			} else if prefix.Bits() != 64 {
+				reasons = append(reasons, fmt.Sprintf("lan.networks[%d].prefix %s must be a /64 so clients can configure addresses (SLAAC)", index, network.Prefix))
 			}
 		}
 		for index, dnsServer := range cfg.LAN.DNS {
